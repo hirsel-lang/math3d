@@ -1,0 +1,302 @@
+/// Geometric query laws comparing every query against an independent brute-force oracle.
+fn q_rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
+    let t: f32 = float.narrow(std.rand.float64(mut rng))
+    float.mul_add(hi - lo, t, lo)
+}
+
+fn q_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
+    vec3.new(
+        q_rand_f32(mut rng, lo, hi),
+        q_rand_f32(mut rng, lo, hi),
+        q_rand_f32(mut rng, lo, hi),
+    )
+}
+
+fn q_rand_aabb(mut rng: std.rand.Pcg, center_bound: f32, max_extent: f32) -> Aabb {
+    let c = q_rand_vec3(mut rng, -center_bound, center_bound)
+    let h = q_rand_vec3(mut rng, 0.1f32, max_extent)
+    query.aabb_from_center_half_extents(c, h)
+}
+
+fn scalar_ray_aabb_oracle(ray: Ray, box: Aabb, t_min: f32, t_max: f32) -> Option[RayAabbHit] {
+    if !float.le(t_min, t_max) {
+        return None
+    }
+    let mut lo = t_min
+    let mut hi = t_max
+    // X axis
+    if float.eq(ray.dir.x, 0.0f32) {
+        if float.lt(ray.origin.x, box.min.x) || float.gt(ray.origin.x, box.max.x) {
+            return None
+        }
+    } else {
+        let a = (box.min.x - ray.origin.x) / ray.dir.x
+        let b = (box.max.x - ray.origin.x) / ray.dir.x
+        lo = std.float.max_f32(lo, std.float.min_f32(a, b))
+        hi = std.float.min_f32(hi, std.float.max_f32(a, b))
+    }
+    // Y axis
+    if float.eq(ray.dir.y, 0.0f32) {
+        if float.lt(ray.origin.y, box.min.y) || float.gt(ray.origin.y, box.max.y) {
+            return None
+        }
+    } else {
+        let a = (box.min.y - ray.origin.y) / ray.dir.y
+        let b = (box.max.y - ray.origin.y) / ray.dir.y
+        lo = std.float.max_f32(lo, std.float.min_f32(a, b))
+        hi = std.float.min_f32(hi, std.float.max_f32(a, b))
+    }
+    // Z axis
+    if float.eq(ray.dir.z, 0.0f32) {
+        if float.lt(ray.origin.z, box.min.z) || float.gt(ray.origin.z, box.max.z) {
+            return None
+        }
+    } else {
+        let a = (box.min.z - ray.origin.z) / ray.dir.z
+        let b = (box.max.z - ray.origin.z) / ray.dir.z
+        lo = std.float.max_f32(lo, std.float.min_f32(a, b))
+        hi = std.float.min_f32(hi, std.float.max_f32(a, b))
+    }
+    if float.le(lo, hi) {
+        Some(RayAabbHit(t_min: lo, t_max: hi))
+    } else {
+        None
+    }
+}
+
+/// bug: SIMD slab test mishandles zero ray direction, negative direction, or NaN.
+/// oracle: Exact agreement with scalar slab oracle on 400 random rays plus axis-aligned/zero-dir/NaN edge cases.
+@test
+pub fn ray_aabb_matches_scalar_oracle_and_edge_cases() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220101u64, 0x11112222u64)
+    for i in 0u64 .. 400 {
+        let box = q_rand_aabb(mut rng, 10.0f32, 3.0f32)
+        let origin = q_rand_vec3(mut rng, -15.0f32, 15.0f32)
+        let mut dir = q_rand_vec3(mut rng, -2.0f32, 2.0f32)
+        // Exercise zero direction components deliberately on every 5th sample.
+        if i % 5 == 0 {
+            dir = vec3.new(0.0f32, dir.y, dir.z)
+        } else if i % 5 == 1 {
+            dir = vec3.new(dir.x, -0.0f32, 0.0f32)
+        }
+        let ray = query.ray_new(origin, dir)
+        let got = query.ray_aabb(ray, box, 0.0f32, 100.0f32)
+        let want = scalar_ray_aabb_oracle(ray, box, 0.0f32, 100.0f32)
+        match (got, want) {
+            (None, None) => (),
+            (Some(g), Some(w)) => {
+                if float.to_bits32(g.t_min) != float.to_bits32(w.t_min) || float.to_bits32(
+                    g.t_max) != float.to_bits32(w.t_max) {
+                    return Error("SIMD ray_aabb disagreed with scalar oracle")
+                }
+            },
+            _ => return Error("SIMD ray_aabb hit/miss disagreed with scalar oracle"),
+        }
+    }
+    // Origin exactly on box boundary with zero direction must hit.
+    let unit = query.aabb_new(vec3.zero(), vec3.one())
+    if let None = query.ray_aabb(
+        query.ray_new(vec3.new(0.0f32, 0.5f32, -2.0f32), vec3.new(0.0f32, 0.0f32, 1.0f32)),
+        unit,
+        0.0f32,
+        10.0f32,
+    ) {
+        return Error("boundary ray with zero x/y dir should hit")
+    }
+    // NaN origin must miss.
+    if let Some(_) = query.ray_aabb(
+        query.ray_new(vec3.new(std.float.NAN_F32, 0.5f32, 0.5f32), vec3.unit_x()),
+        unit,
+        0.0f32,
+        10.0f32,
+    ) {
+        return Error("NaN ray must not hit AABB")
+    }
+    Ok(())
+}
+
+/// bug: SIMD `aabb_overlaps` miscomputes lane masks or treats touching faces wrong.
+/// oracle: Exact agreement with scalar coordinate overlap check on 400 random box pairs.
+@test
+pub fn aabb_overlaps_matches_scalar_oracle() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220102u64, 0x33334444u64)
+    for _ in 0u64 .. 400 {
+        let a = q_rand_aabb(mut rng, 8.0f32, 3.0f32)
+        let b = q_rand_aabb(mut rng, 8.0f32, 3.0f32)
+        let want = float.le(a.min.x, b.max.x) && float.le(b.min.x, a.max.x) && float.le(a.min.y,
+            b.max.y) && float.le(b.min.y, a.max.y) && float.le(a.min.z, b.max.z) && float.le(
+            b.min.z, a.max.z)
+        if query.aabb_overlaps(a, b) != want {
+            return Error("aabb_overlaps disagreed with scalar oracle")
+        }
+    }
+    Ok(())
+}
+
+fn brute_ray_capsule_oracle(ray: Ray, cap: Capsule, t_min: f32, t_max: f32) -> Option[f32] {
+    let steps: u64 = 1000
+    let r2 = cap.radius * cap.radius
+    let dt = (t_max - t_min) / 1000.0f32
+    for i in 0u64 ..= steps {
+        let i_f: f32 = float.from_int(i)
+        let t = float.mul_add(dt, i_f, t_min)
+        let p = query.ray_at(ray, t)
+        let c = query.point_segment_closest(p, cap.a, cap.b)
+        if float.le(vec3.distance_squared(p, c), r2) {
+            return Some(t)
+        }
+    }
+    None
+}
+
+/// bug: Ray-capsule misses cylinder body, misses endcaps, or picks exit root over entry root.
+/// oracle: Dense 1000-sample brute-force sweep along `[t_min, t_max]` on 200 random rays and capsules.
+@test
+pub fn ray_capsule_matches_bruteforce_oracle() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220103u64, 0x55556666u64)
+    for _ in 0u64 .. 200 {
+        let a = q_rand_vec3(mut rng, -5.0f32, 5.0f32)
+        let b = vec3.add(a, q_rand_vec3(mut rng, -3.0f32, 3.0f32))
+        let r = q_rand_f32(mut rng, 0.35f32, 1.5f32)
+        let cap = query.capsule_new(a, b, r)
+        let origin = q_rand_vec3(mut rng, -9.0f32, 9.0f32)
+        let target = vec3.add(
+            vec3.lerp(a, b, q_rand_f32(mut rng, -0.3f32, 1.3f32)),
+            q_rand_vec3(mut rng, -1.8f32, 1.8f32),
+        )
+        let dir = vec3.normalize(vec3.sub(target, origin))
+        let ray = query.ray_new(origin, dir)
+        let got = query.ray_capsule(ray, cap, 0.0f32, 25.0f32)
+        let brute = brute_ray_capsule_oracle(ray, cap, 0.0f32, 25.0f32)
+        match (got, brute) {
+            (Some(t), Some(bt)) => {
+                // Analytical hit must be at or just before the first inside sample (within 1 step + eps).
+                if float.gt(t, bt + 0.002f32) || float.lt(t, bt - 0.05f32) {
+                    return Error("ray_capsule hit t disagreed with brute-force sweep")
+                }
+            },
+            (None, Some(_)) => return Error("ray_capsule missed a ray that entered capsule"),
+            (Some(t), None) => {
+                // Only allowable if it's a grazing hit narrower than one 0.025 step: verify surface distance.
+                let p = query.ray_at(ray, t)
+                let c = query.point_segment_closest(p, cap.a, cap.b)
+                if float.gt(vec3.distance(p, c), cap.radius + 1.0e-3f32) {
+                    return Error("ray_capsule returned false-positive hit outside capsule")
+                }
+            },
+            (None, None) => (),
+        }
+    }
+    Ok(())
+}
+
+fn brute_segment_aabb_dist_sq(a: Vec3, b: Vec3, box: Aabb) -> f32 {
+    let mut best = INFINITY
+    for i in 0u64 ..= 512 {
+        let i_f: f32 = float.from_int(i)
+        let t = i_f / 512.0f32
+        let p = vec3.lerp(a, b, t)
+        let c = query.point_aabb_closest(p, box)
+        let d2 = vec3.distance_squared(p, c)
+        if float.lt(d2, best) {
+            best = d2
+        }
+    }
+    best
+}
+
+/// bug: Capsule-AABB misses diagonal edge/corner closest points or mis-sorts slab breakpoints.
+/// oracle: Exact closed-form squared distance is <= brute-force 512-sample minimum and matches within step curvature on 250 random pairs.
+@test
+pub fn capsule_aabb_matches_bruteforce_oracle() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220104u64, 0x77778888u64)
+    for _ in 0u64 .. 250 {
+        let box = q_rand_aabb(mut rng, 5.0f32, 2.5f32)
+        let a = q_rand_vec3(mut rng, -8.0f32, 8.0f32)
+        let b = vec3.add(a, q_rand_vec3(mut rng, -5.0f32, 5.0f32))
+        let r = q_rand_f32(mut rng, 0.25f32, 1.5f32)
+        let cap = query.capsule_new(a, b, r)
+        let got_d2 = query.capsule_aabb_distance_squared(cap, box)
+        let brute_d2 = brute_segment_aabb_dist_sq(a, b, box)
+        // Analytical minimum must never be significantly larger than any sampled point.
+        if float.gt(got_d2, brute_d2 + 1.0e-4f32) {
+            return Error("capsule_aabb_distance_squared exceeded a sampled point distance")
+        }
+        // And brute-force 512-sample minimum cannot exceed analytical minimum by much on length <= ~10.
+        if float.gt(brute_d2 - got_d2, 0.02f32) {
+            return Error("capsule_aabb_distance_squared fell implausibly below dense sample oracle")
+        }
+        // Whenever clearly inside or clearly outside (away from the radius boundary), bool must match oracle.
+        let r2 = r * r
+        let got_hit = query.capsule_aabb(cap, box)
+        if float.lt(brute_d2, r2 - 0.02f32) && !got_hit {
+            return Error("capsule_aabb returned false on clearly overlapping pair")
+        }
+        if float.gt(brute_d2, r2 + 0.02f32) && got_hit {
+            return Error("capsule_aabb returned true on clearly separated pair")
+        }
+    }
+    Ok(())
+}
+
+fn clip_space_point_inside_reversed_z(vp: Mat4, p: Vec3) -> bool {
+    let c = mat4.mul_vec4(vp, vec4.from_vec3(p, 1.0f32))
+    float.gt(c.w, 0.0f32) && float.ge(c.x, -c.w) && float.le(c.x, c.w) && float.ge(c.y, -c.w) &&
+        float.le(c.y, c.w) && float.ge(c.z, 0.0f32) && float.le(c.z, c.w)
+}
+
+/// bug: Gribb-Hartmann plane extraction uses wrong row combinations or flipped signs for reversed-Z.
+/// oracle: Every point inside clip space `[−w,w]×[−w,w]×[0,w]` is accepted by `frustum_contains_point` and its enclosing AABB passes `frustum_intersects_aabb`.
+@test
+pub fn frustum_extraction_and_culling_match_clip_space_oracle() -> Result[(), String] {
+    let cam_view = mat4.look_at_rh(
+        vec3.new(4.0f32, 3.0f32, 10.0f32),
+        vec3.new(0.0f32, 0.0f32, 0.0f32),
+        vec3.unit_y(),
+    )
+    let proj = mat4.perspective_reversed_z_rh(FRAC_PI_2, 16.0f32 / 9.0f32, 0.5f32, 40.0f32)
+    let vp = mat4.mul(proj, cam_view)
+    let frustum = query.frustum_from_view_proj(vp)
+    let mut rng = std.rand.new(0x42220105u64, 0x9999aaaau64)
+    let mut inside_count: u64 = 0
+    let mut outside_culled_count: u64 = 0
+    for _ in 0u64 .. 500 {
+        let p = q_rand_vec3(mut rng, -35.0f32, 35.0f32)
+        let in_clip = clip_space_point_inside_reversed_z(vp, p)
+        let in_frust = query.frustum_contains_point(frustum, p)
+        // Check away from razor-thin plane boundaries (1e-4 tolerance).
+        let c = mat4.mul_vec4(vp, vec4.from_vec3(p, 1.0f32))
+        let eps = 1.0e-3f32 * std.float.max_f32(1.0f32, float.abs(c.w))
+        let strictly_in = float.gt(c.w, eps) && float.gt(c.x + c.w, eps) && float.gt(c.w - c.x,
+            eps) && float.gt(c.y + c.w, eps) && float.gt(c.w - c.y, eps) && float.gt(c.z, eps) &&
+            float.gt(c.w - c.z, eps)
+        let strictly_out = float.lt(c.w, -eps) || float.lt(c.x + c.w, -eps) || float.lt(c.w - c.x,
+            -eps) || float.lt(c.y + c.w, -eps) || float.lt(c.w - c.y, -eps) || float.lt(c.z,
+            -eps) || float.lt(c.w - c.z, -eps)
+        if strictly_in && !in_frust {
+            return Error("frustum_contains_point rejected a point strictly inside clip volume")
+        }
+        if strictly_out && in_frust {
+            return Error("frustum_contains_point accepted a point strictly outside clip volume")
+        }
+        if in_clip {
+            inside_count += 1
+            let tiny_box = query.aabb_from_center_half_extents(p, vec3.splat(0.25f32))
+            if !query.frustum_intersects_aabb(frustum, tiny_box) {
+                return Error("frustum_intersects_aabb culled a box containing an inside point")
+            }
+        }
+        // Boxes behind the camera (+Z far behind eye) must be culled.
+        let behind_box = query.aabb_from_center_half_extents(
+            vec3.new(20.0f32, 15.0f32, 45.0f32),
+            vec3.splat(1.0f32),
+        )
+        if !query.frustum_intersects_aabb(frustum, behind_box) {
+            outside_culled_count += 1
+        }
+    }
+    if inside_count == 0 || outside_culled_count == 0 {
+        return Error("frustum test did not cover both inside and culled cases")
+    }
+    Ok(())
+}

@@ -1,0 +1,32 @@
+pkg_v1.Package(
+    name: "hirsel.ai/math3d",
+    version: "1.0.0",
+    min_hirsel: "0.4.4",
+    description: Some(
+        "Deterministic f32 3D math, geometric queries, spatial hash grid, SAH BVH, and little-endian GPU buffer packing."),
+    charge: ChargeV1,
+    sources: [
+        ("math3d.hirsel", "math3d"),
+        ("vec2.hirsel", "vec2"),
+        ("vec3.hirsel", "vec3"),
+        ("vec4.hirsel", "vec4"),
+        ("quat.hirsel", "quat"),
+        ("mat4.hirsel", "mat4"),
+        ("query.hirsel", "query"),
+        ("grid.hirsel", "grid"),
+        ("bvh.hirsel", "bvh"),
+        ("pack.hirsel", "pack"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [
+            ("algebra_laws.hirsel", "math3d"),
+            ("query_laws.hirsel", "math3d"),
+            ("spatial_laws.hirsel", "math3d"),
+            ("determinism_laws.hirsel", "math3d"),
+        ],
+        root_limit: Some(268435456),
+        grants: [],
+        runs: [],
+    )),
+)

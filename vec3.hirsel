@@ -1,0 +1,158 @@
+/// 3D single-precision vector operations.
+pub fn new(x: f32, y: f32, z: f32) -> math3d.Vec3 noalloc {
+    math3d.Vec3(x: x, y: y, z: z)
+}
+
+pub fn splat(s: f32) -> math3d.Vec3 noalloc {
+    new(s, s, s)
+}
+
+pub fn zero() -> math3d.Vec3 noalloc {
+    splat(0.0f32)
+}
+
+pub fn one() -> math3d.Vec3 noalloc {
+    splat(1.0f32)
+}
+
+pub fn unit_x() -> math3d.Vec3 noalloc {
+    new(1.0f32, 0.0f32, 0.0f32)
+}
+
+pub fn unit_y() -> math3d.Vec3 noalloc {
+    new(0.0f32, 1.0f32, 0.0f32)
+}
+
+pub fn unit_z() -> math3d.Vec3 noalloc {
+    new(0.0f32, 0.0f32, 1.0f32)
+}
+
+pub fn add(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+pub fn sub(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+pub fn mul(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+
+pub fn div(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(a.x / b.x, a.y / b.y, a.z / b.z)
+}
+
+pub fn scale(a: math3d.Vec3, s: f32) -> math3d.Vec3 noalloc {
+    new(a.x * s, a.y * s, a.z * s)
+}
+
+pub fn neg(a: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(-a.x, -a.y, -a.z)
+}
+
+pub fn abs(a: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(float.abs(a.x), float.abs(a.y), float.abs(a.z))
+}
+
+pub fn min(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 {
+    new(std.float.min_f32(a.x, b.x), std.float.min_f32(a.y, b.y), std.float.min_f32(a.z, b.z))
+}
+
+pub fn max(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 {
+    new(std.float.max_f32(a.x, b.x), std.float.max_f32(a.y, b.y), std.float.max_f32(a.z, b.z))
+}
+
+pub fn clamp(v: math3d.Vec3, lo: math3d.Vec3, hi: math3d.Vec3) -> math3d.Vec3 {
+    min(max(v, lo), hi)
+}
+
+/// Dot product defined with an explicit right-nested fused multiply-add chain:
+/// `float.mul_add(a.x, b.x, float.mul_add(a.y, b.y, a.z * b.z))`.
+pub fn dot(a: math3d.Vec3, b: math3d.Vec3) -> f32 noalloc {
+    float.mul_add(a.x, b.x, float.mul_add(a.y, b.y, a.z * b.z))
+}
+
+/// Right-handed cross product, each component defined with `float.mul_add(p, q, -(r * s))`.
+pub fn cross(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
+    new(
+        float.mul_add(a.y, b.z, -(a.z * b.y)),
+        float.mul_add(a.z, b.x, -(a.x * b.z)),
+        float.mul_add(a.x, b.y, -(a.y * b.x)),
+    )
+}
+
+/// Squared Euclidean length, defined via `dot(a, a)`.
+pub fn length_squared(a: math3d.Vec3) -> f32 noalloc {
+    dot(a, a)
+}
+
+pub fn length(a: math3d.Vec3) -> f32 noalloc {
+    float.sqrt(length_squared(a))
+}
+
+pub fn distance_squared(a: math3d.Vec3, b: math3d.Vec3) -> f32 noalloc {
+    length_squared(sub(a, b))
+}
+
+pub fn distance(a: math3d.Vec3, b: math3d.Vec3) -> f32 noalloc {
+    length(sub(a, b))
+}
+
+pub fn normalize(a: math3d.Vec3) -> math3d.Vec3 noalloc {
+    let len = length(a)
+    new(a.x / len, a.y / len, a.z / len)
+}
+
+pub fn try_normalize(a: math3d.Vec3) -> Option[math3d.Vec3] {
+    let len = length(a)
+    if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
+        Some(new(a.x / len, a.y / len, a.z / len))
+    } else {
+        None
+    }
+}
+
+/// Linear interpolation defined per component with `float.mul_add(b - a, t, a)`.
+pub fn lerp(a: math3d.Vec3, b: math3d.Vec3, t: f32) -> math3d.Vec3 noalloc {
+    new(
+        float.mul_add(b.x - a.x, t, a.x),
+        float.mul_add(b.y - a.y, t, a.y),
+        float.mul_add(b.z - a.z, t, a.z),
+    )
+}
+
+/// Reflect incident vector `v` across unit normal `n`: `v - 2 * dot(v, n) * n`,
+/// evaluated per component with `float.mul_add(-2.0 * dot(v, n), n_i, v_i)`.
+pub fn reflect(v: math3d.Vec3, n: math3d.Vec3) -> math3d.Vec3 noalloc {
+    let k = -2.0f32 * dot(v, n)
+    new(float.mul_add(k, n.x, v.x), float.mul_add(k, n.y, v.y), float.mul_add(k, n.z, v.z))
+}
+
+/// Project `v` onto non-zero vector `onto`.
+pub fn project(v: math3d.Vec3, onto: math3d.Vec3) -> math3d.Vec3 noalloc {
+    let denom = length_squared(onto)
+    scale(onto, dot(v, onto) / denom)
+}
+
+pub fn extend(v: math3d.Vec3, w: f32) -> math3d.Vec4 noalloc {
+    math3d.Vec4(x: v.x, y: v.y, z: v.z, w: w)
+}
+
+pub fn eq(a: math3d.Vec3, b: math3d.Vec3) -> bool noalloc {
+    float.eq(a.x, b.x) && float.eq(a.y, b.y) && float.eq(a.z, b.z)
+}
+
+pub fn bits_eq(a: math3d.Vec3, b: math3d.Vec3) -> bool noalloc {
+    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
+        float.to_bits32(a.z) == float.to_bits32(b.z)
+}
+
+pub fn is_finite(a: math3d.Vec3) -> bool {
+    std.float.is_finite_f32(a.x) && std.float.is_finite_f32(a.y) && std.float.is_finite_f32(a.z)
+}
+
+pub fn approx_eq(a: math3d.Vec3, b: math3d.Vec3, tol: f32) -> bool noalloc {
+    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
+        float.abs(a.z - b.z), tol)
+}

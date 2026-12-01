@@ -1,0 +1,114 @@
+/// Little-endian IEEE 754 `f32` GPU buffer writers and readers over `Bytes`.
+///
+/// Matrices are written in column-major order (`x`, `y`, `z`, `w` columns, 64 bytes),
+/// matching OpenGL, Vulkan, and Metal shader uniform and storage buffer layouts.
+pub fn put_f32(mut out: Bytes, v: f32) {
+    list.put_word_le(mut out, float.to_bits32(v))
+}
+
+pub fn put_vec2(mut out: Bytes, v: math3d.Vec2) {
+    list.reserve(mut out, 8)
+    put_f32(mut out, v.x)
+    put_f32(mut out, v.y)
+}
+
+pub fn put_vec3(mut out: Bytes, v: math3d.Vec3) {
+    list.reserve(mut out, 12)
+    put_f32(mut out, v.x)
+    put_f32(mut out, v.y)
+    put_f32(mut out, v.z)
+}
+
+pub fn put_vec4(mut out: Bytes, v: math3d.Vec4) {
+    list.reserve(mut out, 16)
+    put_f32(mut out, v.x)
+    put_f32(mut out, v.y)
+    put_f32(mut out, v.z)
+    put_f32(mut out, v.w)
+}
+
+pub fn put_quat(mut out: Bytes, q: math3d.Quat) {
+    list.reserve(mut out, 16)
+    put_f32(mut out, q.x)
+    put_f32(mut out, q.y)
+    put_f32(mut out, q.z)
+    put_f32(mut out, q.w)
+}
+
+/// Appends a column-major `Mat4` (64 bytes: columns `x`, `y`, `z`, `w`).
+pub fn put_mat4(mut out: Bytes, m: math3d.Mat4) {
+    list.reserve(mut out, 64)
+    put_vec4(mut out, m.x)
+    put_vec4(mut out, m.y)
+    put_vec4(mut out, m.z)
+    put_vec4(mut out, m.w)
+}
+
+/// Appends a packed 32-byte mesh vertex `(position: Vec3, normal: Vec3, uv: Vec2)`.
+pub fn put_vertex_pos_norm_uv(
+    mut out: Bytes,
+    pos: math3d.Vec3,
+    norm: math3d.Vec3,
+    uv: math3d.Vec2,
+) {
+    list.reserve(mut out, 32)
+    put_vec3(mut out, pos)
+    put_vec3(mut out, norm)
+    put_vec2(mut out, uv)
+}
+
+/// Appends a packed 28-byte colored vertex `(position: Vec3, color: Vec4)`.
+pub fn put_vertex_pos_color(mut out: Bytes, pos: math3d.Vec3, color: math3d.Vec4) {
+    list.reserve(mut out, 28)
+    put_vec3(mut out, pos)
+    put_vec4(mut out, color)
+}
+
+/// Appends a contiguous array of `Vec3` vertices (12 bytes each).
+pub fn put_vec3_list(mut out: Bytes, xs: List[math3d.Vec3]) {
+    list.reserve(mut out, list.len(xs) * 12)
+    for v in xs {
+        put_f32(mut out, v.x)
+        put_f32(mut out, v.y)
+        put_f32(mut out, v.z)
+    }
+}
+
+/// Appends a contiguous array of column-major `Mat4` values (64 bytes each).
+pub fn put_mat4_list(mut out: Bytes, ms: List[math3d.Mat4]) {
+    list.reserve(mut out, list.len(ms) * 64)
+    for m in ms {
+        put_mat4(mut out, m)
+    }
+}
+
+pub fn read_f32(buf: Bytes, at: u64) -> f32 noalloc {
+    let bits: u32 = list.word_le(buf, at)
+    float.from_bits32(bits)
+}
+
+pub fn read_vec2(buf: Bytes, at: u64) -> math3d.Vec2 noalloc {
+    vec2.new(read_f32(buf, at), read_f32(buf, at + 4))
+}
+
+pub fn read_vec3(buf: Bytes, at: u64) -> math3d.Vec3 noalloc {
+    vec3.new(read_f32(buf, at), read_f32(buf, at + 4), read_f32(buf, at + 8))
+}
+
+pub fn read_vec4(buf: Bytes, at: u64) -> math3d.Vec4 noalloc {
+    vec4.new(
+        read_f32(buf, at),
+        read_f32(buf, at + 4),
+        read_f32(buf, at + 8),
+        read_f32(buf, at + 12),
+    )
+}
+
+pub fn read_mat4(buf: Bytes, at: u64) -> math3d.Mat4 noalloc {
+    mat4.from_cols(
+        read_vec4(buf, at),
+        read_vec4(buf, at + 16),
+        read_vec4(buf, at + 32),
+        read_vec4(buf, at + 48),
+    )
+}

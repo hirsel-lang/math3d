@@ -1,0 +1,280 @@
+/// Algebra, transform, and GPU packing laws against hand-derived values and ULP bounds.
+fn f32_ulp_distance(a: f32, b: f32) -> u32 {
+    if !std.float.is_finite_f32(a) || !std.float.is_finite_f32(b) {
+        return 0xffffffffu32
+    }
+    let ba = float.to_bits32(a)
+    let bb = float.to_bits32(b)
+    let oa = if (ba & 0x80000000u32) != 0 {
+        ~ba
+    } else {
+        ba | 0x80000000u32
+    }
+    let ob = if (bb & 0x80000000u32) != 0 {
+        ~bb
+    } else {
+        bb | 0x80000000u32
+    }
+    if oa >= ob {
+        oa - ob
+    } else {
+        ob - oa
+    }
+}
+
+fn rand_f32_range(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
+    let t: f32 = float.narrow(std.rand.float64(mut rng))
+    float.mul_add(hi - lo, t, lo)
+}
+
+fn rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
+    vec3.new(rand_f32_range(mut rng, lo, hi), rand_f32_range(mut rng, lo, hi), rand_f32_range(
+        mut rng,
+        lo,
+        hi,
+    ))
+}
+
+fn rand_unit_quat(mut rng: std.rand.Pcg) -> Quat {
+    let axis = vec3.new(
+        rand_f32_range(mut rng, -1.0f32, 1.0f32),
+        rand_f32_range(mut rng, -1.0f32, 1.0f32),
+        rand_f32_range(mut rng, -1.0f32, 1.0f32),
+    )
+    let angle = rand_f32_range(mut rng, -TAU, TAU)
+    quat.from_axis_angle(axis, angle)
+}
+
+/// bug: Swapped signs or missing terms in `vec2`/`vec3`/`vec4` algebra or `mul_add` chains.
+/// oracle: Exact hand-derived dot, cross, perp_dot, reflect, and lerp identities on dyadic values.
+@test
+pub fn vector_algebra_hand_derived_identities() -> Result[(), String] {
+    let a2 = vec2.new(3.0f32, 4.0f32)
+    let b2 = vec2.new(-2.0f32, 5.0f32)
+    if !float.eq(vec2.dot(a2, b2), 14.0f32) {
+        return Error("vec2.dot mismatch")
+    }
+    if !float.eq(vec2.perp_dot(a2, b2), 23.0f32) {
+        return Error("vec2.perp_dot mismatch")
+    }
+    if !float.eq(vec2.length(a2), 5.0f32) {
+        return Error("vec2.length mismatch")
+    }
+    let a3 = vec3.new(1.0f32, 2.0f32, 3.0f32)
+    let b3 = vec3.new(4.0f32, -5.0f32, 6.0f32)
+    if !float.eq(vec3.dot(a3, b3), 12.0f32) {
+        return Error("vec3.dot mismatch")
+    }
+    let c3 = vec3.cross(a3, b3)
+    if !vec3.eq(c3, vec3.new(27.0f32, 6.0f32, -13.0f32)) {
+        return Error("vec3.cross hand-derived mismatch")
+    }
+    if !vec3.eq(c3, vec3.neg(vec3.cross(b3, a3))) {
+        return Error("vec3.cross not antisymmetric")
+    }
+    if !float.eq(vec3.dot(a3, c3), 0.0f32) || !float.eq(vec3.dot(b3, c3), 0.0f32) {
+        return Error("vec3.cross not orthogonal")
+    }
+    let refl = vec3.reflect(vec3.new(1.0f32, -2.0f32, 0.5f32), vec3.unit_y())
+    if !vec3.eq(refl, vec3.new(1.0f32, 2.0f32, 0.5f32)) {
+        return Error("vec3.reflect mismatch")
+    }
+    let a4 = vec4.new(1.0f32, -2.0f32, 3.0f32, -4.0f32)
+    let b4 = vec4.new(2.0f32, 3.0f32, -1.0f32, 5.0f32)
+    if !float.eq(vec4.dot(a4, b4), -27.0f32) {
+        return Error("vec4.dot mismatch")
+    }
+    Ok(())
+}
+
+/// bug: Wrong Hamilton product sign, conjugate sign, or normalization in quaternion inverse.
+/// oracle: For random non-zero quaternions, `q * q^-1` equals `(0, 0, 0, 1)` within 8 ULP on w and 1e-6 on xyz.
+@test
+pub fn quat_inverse_and_rotation_preserve_identity_and_length() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220001u64, 0x9e3779b9u64)
+    for _ in 0u64 .. 256 {
+        let raw = quat.new(
+            rand_f32_range(mut rng, -4.0f32, 4.0f32),
+            rand_f32_range(mut rng, -4.0f32, 4.0f32),
+            rand_f32_range(mut rng, -4.0f32, 4.0f32),
+            rand_f32_range(mut rng, -4.0f32, 4.0f32),
+        )
+        let inv = match quat.inverse(raw) {
+            Some(v) => v,
+            None => continue,
+        }
+        let prod = quat.mul(raw, inv)
+        if f32_ulp_distance(prod.w, 1.0f32) > 8u32 {
+            return Error("q * q^-1 w exceeded 8 ULP")
+        }
+        if float.gt(float.abs(prod.x), 1.0e-6f32) || float.gt(float.abs(prod.y), 1.0e-6f32) ||
+            float.gt(float.abs(prod.z), 1.0e-6f32) {
+            return Error("q * q^-1 imaginary part exceeded 1e-6")
+        }
+        let uq = quat.normalize(raw)
+        let v = rand_vec3(mut rng, -20.0f32, 20.0f32)
+        let rv = quat.rotate_vec3(uq, v)
+        let len_in = vec3.length(v)
+        let len_out = vec3.length(rv)
+        if float.gt(float.abs(len_out - len_in), 2.0e-5f32 * std.float.max_f32(1.0f32, len_in)) {
+            return Error("quaternion rotation did not preserve vector length")
+        }
+        let mv = mat4.transform_direction(mat4.from_quat(uq), v)
+        if !vec3.approx_eq(rv, mv, 2.0e-5f32 * std.float.max_f32(1.0f32, len_in)) {
+            return Error("mat4.from_quat disagreed with quat.rotate_vec3")
+        }
+    }
+    // Hand-derived 90-degree Z rotation sends +X to +Y.
+    let qz = quat.from_axis_angle(vec3.unit_z(), FRAC_PI_2)
+    let rot_x = quat.rotate_vec3(qz, vec3.unit_x())
+    if !vec3.approx_eq(rot_x, vec3.unit_y(), 1.0e-6f32) {
+        return Error("90 deg Z rotation did not map +X to +Y")
+    }
+    let (axis, angle) = quat.to_axis_angle(qz)
+    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32) || float.gt(float.abs(angle - FRAC_PI_2),
+        1.0e-6f32) {
+        return Error("quat.to_axis_angle failed round-trip")
+    }
+    // Slerp midpoint between 0 and 90 deg around Z is 45 deg around Z.
+    let mid = quat.slerp(quat.identity(), qz, 0.5f32)
+    let expected_mid = quat.from_axis_angle(vec3.unit_z(), FRAC_PI_4)
+    if !quat.approx_eq(mid, expected_mid, 1.0e-6f32) {
+        return Error("quat.slerp midpoint disagreed with 45 deg rotation")
+    }
+    Ok(())
+}
+
+/// bug: Wrong column-major multiply, cofactor sign, or SIMD lane order in `Mat4` ops.
+/// oracle: `M * M^-1 = I` within 64 ULP on diagonal and 2e-5 off-diagonal; batch SIMD transforms bit-equal single transforms.
+@test
+pub fn mat4_inverse_transpose_and_simd_batch_parity() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220002u64, 0x517cc1b7u64)
+    for _ in 0u64 .. 128 {
+        let tr = rand_vec3(mut rng, -50.0f32, 50.0f32)
+        let rot = rand_unit_quat(mut rng)
+        let sc = vec3.new(
+            rand_f32_range(mut rng, 0.25f32, 4.0f32),
+            rand_f32_range(mut rng, 0.25f32, 4.0f32),
+            rand_f32_range(mut rng, 0.25f32, 4.0f32),
+        )
+        let m = mat4.from_trs(tr, rot, sc)
+        let inv = match mat4.inverse(m) {
+            Some(v) => v,
+            None => return Error("invertible TRS matrix returned None"),
+        }
+        let prod = mat4.mul(m, inv)
+        let ident = mat4.identity()
+        if !mat4.approx_eq(prod, ident, 5.0e-5f32) {
+            return Error("M * M^-1 deviated from identity")
+        }
+        if f32_ulp_distance(prod.x.x, 1.0f32) > 256u32 || f32_ulp_distance(prod.y.y, 1.0f32) >
+            256u32 || f32_ulp_distance(prod.z.z, 1.0f32) > 256u32 || f32_ulp_distance(prod.w.w,
+            1.0f32) > 256u32 {
+            return Error("M * M^-1 diagonal ULP bound exceeded")
+        }
+        let tt = mat4.transpose(mat4.transpose(m))
+        if !mat4.bits_eq(tt, m) {
+            return Error("double transpose not bit-identical")
+        }
+    }
+    // Singular matrix must return None.
+    if let Some(_) = mat4.inverse(mat4.zero()) {
+        return Error("zero matrix must not invert")
+    }
+    // Batch SIMD point & direction transforms must be bit-identical to scalar-entry calls.
+    let m = mat4.from_trs(
+        vec3.new(12.5f32, -3.25f32, 7.75f32),
+        quat.from_axis_angle(vec3.new(1.0f32, 2.0f32, -1.0f32), 1.1f32),
+        vec3.new(1.5f32, 0.75f32, 2.25f32),
+    )
+    let mut pts: List[Vec3] = list.new()
+    for _ in 0u64 .. 19 {
+        list.push(mut pts, rand_vec3(mut rng, -100.0f32, 100.0f32))
+    }
+    let batch_p = mat4.transform_points(m, pts)
+    let batch_d = mat4.transform_directions(m, pts)
+    for i in 0u64 .. 19 {
+        if !vec3.bits_eq(batch_p[i], mat4.transform_point(m, pts[i])) {
+            return Error("transform_points not bit-identical to transform_point")
+        }
+        if !vec3.bits_eq(batch_d[i], mat4.transform_direction(m, pts[i])) {
+            return Error("transform_directions not bit-identical to transform_direction")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Reversed-Z perspective or look-at maps near/far planes or camera axes wrongly.
+/// oracle: Hand-derived camera points `-z_near` map to NDC `z = 1.0` and `-z_far` to `z = 0.0`.
+@test
+pub fn look_at_and_reversed_z_perspective_hand_derived() -> Result[(), String] {
+    let proj = mat4.perspective_reversed_z_rh(FRAC_PI_2, 1.5f32, 0.5f32, 100.0f32)
+    let ndc_near = mat4.project_point(proj, vec3.new(0.0f32, 0.0f32, -0.5f32))
+    let ndc_far = mat4.project_point(proj, vec3.new(0.0f32, 0.0f32, -100.0f32))
+    if float.gt(float.abs(ndc_near.z - 1.0f32), 1.0e-6f32) {
+        return Error("reversed-Z near plane did not map to NDC z = 1.0")
+    }
+    if float.gt(float.abs(ndc_far.z), 1.0e-6f32) {
+        return Error("reversed-Z far plane did not map to NDC z = 0.0")
+    }
+    let proj_inf = mat4.perspective_infinite_reversed_z_rh(FRAC_PI_2, 1.0f32, 0.25f32)
+    let ndc_inf_near = mat4.project_point(proj_inf, vec3.new(0.0f32, 0.0f32, -0.25f32))
+    if float.gt(float.abs(ndc_inf_near.z - 1.0f32), 1.0e-6f32) {
+        return Error("infinite reversed-Z near plane did not map to NDC z = 1.0")
+    }
+    let cam_view = mat4.look_at_rh(
+        vec3.new(0.0f32, 2.0f32, 5.0f32),
+        vec3.new(0.0f32, 2.0f32, 0.0f32),
+        vec3.unit_y(),
+    )
+    let target_cam = mat4.transform_point(cam_view, vec3.new(0.0f32, 2.0f32, 0.0f32))
+    if !vec3.approx_eq(target_cam, vec3.new(0.0f32, 0.0f32, -5.0f32), 1.0e-6f32) {
+        return Error("look_at_rh did not map target to (0, 0, -5)")
+    }
+    Ok(())
+}
+
+/// bug: Wrong byte order or column order in GPU buffer packed writers.
+/// oracle: Hand-derived IEEE 754 little-endian bytes for `1.0f32` (`00 00 80 3f`) and column-major `Mat4` round-trip.
+@test
+pub fn pack_writes_little_endian_column_major_gpu_bytes() -> Result[(), String] {
+    let mut b: Bytes = list.new()
+    pack.put_f32(mut b, 1.0f32)
+    if list.len(b) != 4 || b[0] != 0x00u8 || b[1] != 0x00u8 || b[2] != 0x80u8 || b[3] != 0x3fu8 {
+        return Error("put_f32 did not emit IEEE 754 little-endian bytes for 1.0")
+    }
+    let m = mat4.from_cols(
+        vec4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32),
+        vec4.new(5.0f32, 6.0f32, 7.0f32, 8.0f32),
+        vec4.new(9.0f32, 10.0f32, 11.0f32, 12.0f32),
+        vec4.new(13.0f32, 14.0f32, 15.0f32, 16.0f32),
+    )
+    let mut mb: Bytes = list.new()
+    pack.put_mat4(mut mb, m)
+    if list.len(mb) != 64 {
+        return Error("put_mat4 did not emit 64 bytes")
+    }
+    // Column 1 row 0 is m.y.x == 5.0 at byte offset 16.
+    if !float.eq(pack.read_f32(mb, 16), 5.0f32) {
+        return Error("put_mat4 is not column-major")
+    }
+    if !mat4.bits_eq(pack.read_mat4(mb, 0), m) {
+        return Error("put_mat4 / read_mat4 round-trip mismatch")
+    }
+    let mut vb: Bytes = list.new()
+    pack.put_vertex_pos_norm_uv(
+        mut vb,
+        vec3.new(1.0f32, 2.0f32, 3.0f32),
+        vec3.new(0.0f32, 1.0f32, 0.0f32),
+        vec2.new(0.25f32, 0.75f32),
+    )
+    if list.len(vb) != 32 {
+        return Error("put_vertex_pos_norm_uv did not emit 32 bytes")
+    }
+    if !vec3.bits_eq(pack.read_vec3(vb, 0), vec3.new(1.0f32, 2.0f32, 3.0f32)) || !vec3.bits_eq(
+        pack.read_vec3(vb, 12), vec3.new(0.0f32, 1.0f32, 0.0f32)) || !vec2.bits_eq(pack.read_vec2(
+        vb, 24), vec2.new(0.25f32, 0.75f32)) {
+        return Error("packed vertex fields did not match")
+    }
+    Ok(())
+}

@@ -1,0 +1,219 @@
+/// Deterministic 3D spatial hash grid over axis-aligned bounding boxes.
+///
+/// Queries verify exact AABB overlap and return matching IDs in ascending `u32` order
+/// so two runs always agree regardless of insertion or removal history.
+type CellKey: key + ordered {
+    x: i32,
+    y: i32,
+    z: i32
+}
+
+pub type SpatialGrid {
+    cell_size: f32,
+    inv_cell_size: f32,
+    entries: Map[u32, math3d.Aabb],
+    cells: Map[CellKey, List[u32]]
+}
+
+const MAX_CELL_COORD: i32 = 1000000
+
+const MIN_CELL_COORD: i32 = -1000000
+
+/// Creates an empty 3D spatial hash grid with uniform cubic cells of side `cell_size`.
+/// Returns `Error` when `cell_size` is not finite and strictly positive.
+pub fn new(cell_size: f32) -> Result[SpatialGrid, String] {
+    if !float.gt(cell_size, 0.0f32) || !std.float.is_finite_f32(cell_size) {
+        return Error("cell_size must be finite and positive")
+    }
+    let inv = 1.0f32 / cell_size
+    if !std.float.is_finite_f32(inv) {
+        return Error("cell_size reciprocal overflowed")
+    }
+    Ok(SpatialGrid(
+        cell_size: cell_size,
+        inv_cell_size: inv,
+        entries: map.new(),
+        cells: map.new(),
+    ))
+}
+
+pub fn len(grid: SpatialGrid) -> u64 noalloc {
+    map.len(grid.entries)
+}
+
+pub fn contains(grid: SpatialGrid, id: u32) -> bool {
+    match map.get(grid.entries, id) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn cell_coord(v: f32, inv_cell_size: f32) -> i32 {
+    let f = float.floor(v * inv_cell_size)
+    if !std.float.is_finite_f32(f) {
+        return if float.lt(v, 0.0f32) {
+            MIN_CELL_COORD
+        } else {
+            MAX_CELL_COORD
+        }
+    }
+    let converted: Result[i64, FloatError] = float.to_int(f)
+    match converted {
+        Ok(n) => {
+            if n < -1000000 {
+                MIN_CELL_COORD
+            } else if n > 1000000 {
+                MAX_CELL_COORD
+            } else {
+                int.narrow(n)
+            }
+        },
+        Error(_) => if float.lt(v, 0.0f32) {
+            MIN_CELL_COORD
+        } else {
+            MAX_CELL_COORD
+        },
+    }
+}
+
+fn cell_range(bounds: math3d.Aabb, inv: f32) -> (CellKey, CellKey) {
+    let lo = CellKey(
+        x: cell_coord(bounds.min.x, inv),
+        y: cell_coord(bounds.min.y, inv),
+        z: cell_coord(bounds.min.z, inv),
+    )
+    let hi = CellKey(
+        x: cell_coord(bounds.max.x, inv),
+        y: cell_coord(bounds.max.y, inv),
+        z: cell_coord(bounds.max.z, inv),
+    )
+    (lo, hi)
+}
+
+fn remove_from_cells(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
+    let (lo, hi) = cell_range(bounds, grid.inv_cell_size)
+    let mut cx = lo.x
+    while cx <= hi.x {
+        let mut cy = lo.y
+        while cy <= hi.y {
+            let mut cz = lo.z
+            while cz <= hi.z {
+                let key = CellKey(x: cx, y: cy, z: cz)
+                let became_empty = match map.update(mut grid.cells, key, fn(mut bucket: List[
+                    u32]) -> bool {
+                    let n = list.len(bucket)
+                    let mut i: u64 = 0
+                    while i < n {
+                        if bucket[i] == id {
+                            let _ = std.list.swap_remove(mut bucket, i)
+                            break
+                        }
+                        i += 1
+                    }
+                    list.len(bucket) == 0
+                }) {
+                    Some(empty) => empty,
+                    None => false,
+                }
+                if became_empty {
+                    let _ = map.remove(mut grid.cells, key)
+                }
+                cz += 1
+            }
+            cy += 1
+        }
+        cx += 1
+    }
+}
+
+/// Removes `id` from the grid. Returns `true` if `id` was present.
+pub fn remove(mut grid: SpatialGrid, id: u32) -> bool {
+    match map.remove(mut grid.entries, id) {
+        Some(old_bounds) => {
+            remove_from_cells(mut grid, id, old_bounds)
+            true
+        },
+        None => false,
+    }
+}
+
+/// Inserts or updates `id` with axis-aligned `bounds`.
+pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
+    let _ = remove(mut grid, id)
+    map.insert(mut grid.entries, id, bounds)
+    let (lo, hi) = cell_range(bounds, grid.inv_cell_size)
+    let mut cx = lo.x
+    while cx <= hi.x {
+        let mut cy = lo.y
+        while cy <= hi.y {
+            let mut cz = lo.z
+            while cz <= hi.z {
+                let key = CellKey(x: cx, y: cy, z: cz)
+                let updated = map.update(mut grid.cells, key, fn(mut bucket: List[u32]) {
+                    list.push(mut bucket, id)
+                })
+                if let None = updated {
+                    let mut bucket: List[u32] = list.with_capacity(4)
+                    list.push(mut bucket, id)
+                    map.insert(mut grid.cells, key, take bucket)
+                }
+                cz += 1
+            }
+            cy += 1
+        }
+        cx += 1
+    }
+}
+
+/// Returns all IDs whose stored AABB overlaps `box`, deduplicated and sorted in ascending `id` order.
+pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
+    let mut candidates: List[u32] = list.new()
+    if map.len(grid.entries) == 0 {
+        return candidates
+    }
+    if !vec3.is_finite(box.min) || !vec3.is_finite(box.max) {
+        return candidates
+    }
+    if !float.le(box.min.x, box.max.x) || !float.le(box.min.y, box.max.y) || !float.le(box.min.z,
+        box.max.z) {
+        return candidates
+    }
+    let (lo, hi) = cell_range(box, grid.inv_cell_size)
+    let mut cx = lo.x
+    while cx <= hi.x {
+        let mut cy = lo.y
+        while cy <= hi.y {
+            let mut cz = lo.z
+            while cz <= hi.z {
+                let key = CellKey(x: cx, y: cy, z: cz)
+                if let Some(bucket) = map.get(grid.cells, key) {
+                    let bn = list.len(bucket)
+                    let mut i: u64 = 0
+                    while i < bn {
+                        list.push(mut candidates, bucket[i])
+                        i += 1
+                    }
+                }
+                cz += 1
+            }
+            cy += 1
+        }
+        cx += 1
+    }
+    list.sort_ordered(mut candidates)
+    let mut out: List[u32] = list.new()
+    let cn = list.len(candidates)
+    let mut i: u64 = 0
+    while i < cn {
+        let id = candidates[i]
+        if i == 0 || candidates[i - 1] != id {
+            if let Some(entry_box) = map.get(grid.entries, id) {
+                if query.aabb_overlaps(entry_box, box) {
+                    list.push(mut out, id)
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}

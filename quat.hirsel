@@ -1,0 +1,212 @@
+/// Single-precision unit quaternion operations for 3D rotations.
+pub fn new(x: f32, y: f32, z: f32, w: f32) -> math3d.Quat noalloc {
+    math3d.Quat(x: x, y: y, z: z, w: w)
+}
+
+pub fn identity() -> math3d.Quat noalloc {
+    new(0.0f32, 0.0f32, 0.0f32, 1.0f32)
+}
+
+/// Constructs a unit quaternion rotating by `angle_radians` around `axis`.
+/// Normalizes `axis`; returns `None` if `axis` cannot be normalized.
+pub fn try_from_axis_angle(axis: math3d.Vec3, angle_radians: f32) -> Option[math3d.Quat] {
+    match vec3.try_normalize(axis) {
+        Some(u) => {
+            let (s, c) = std.float.sin_cos_f32(angle_radians * 0.5f32)
+            Some(new(u.x * s, u.y * s, u.z * s, c))
+        },
+        None => None,
+    }
+}
+
+/// Constructs a unit quaternion rotating by `angle_radians` around unit `axis`.
+/// If `axis` has zero length, returns `identity()`.
+pub fn from_axis_angle(axis: math3d.Vec3, angle_radians: f32) -> math3d.Quat {
+    match try_from_axis_angle(axis, angle_radians) {
+        Some(q) => q,
+        None => identity(),
+    }
+}
+
+pub fn from_rotation_x(angle_radians: f32) -> math3d.Quat {
+    let (s, c) = std.float.sin_cos_f32(angle_radians * 0.5f32)
+    new(s, 0.0f32, 0.0f32, c)
+}
+
+pub fn from_rotation_y(angle_radians: f32) -> math3d.Quat {
+    let (s, c) = std.float.sin_cos_f32(angle_radians * 0.5f32)
+    new(0.0f32, s, 0.0f32, c)
+}
+
+pub fn from_rotation_z(angle_radians: f32) -> math3d.Quat {
+    let (s, c) = std.float.sin_cos_f32(angle_radians * 0.5f32)
+    new(0.0f32, 0.0f32, s, c)
+}
+
+/// Extracts `(unit_axis, angle_radians)` in `[0, pi]` from a quaternion.
+/// Uses `std.float.atan2_f32` for numerical stability near small angles.
+pub fn to_axis_angle(q: math3d.Quat) -> (math3d.Vec3, f32) {
+    let nq = normalize(q)
+    let sign = if float.lt(nq.w, 0.0f32) {
+        -1.0f32
+    } else {
+        1.0f32
+    }
+    let vx = nq.x * sign
+    let vy = nq.y * sign
+    let vz = nq.z * sign
+    let w = nq.w * sign
+    let v = vec3.new(vx, vy, vz)
+    let sin_half = vec3.length(v)
+    if float.le(sin_half, 1.0e-7f32) {
+        (vec3.unit_x(), 0.0f32)
+    } else {
+        let axis = vec3.new(vx / sin_half, vy / sin_half, vz / sin_half)
+        let angle = 2.0f32 * std.float.atan2_f32(sin_half, w)
+        (axis, angle)
+    }
+}
+
+pub fn conjugate(q: math3d.Quat) -> math3d.Quat noalloc {
+    new(-q.x, -q.y, -q.z, q.w)
+}
+
+/// Dot product defined with pairwise `float.mul_add`:
+/// `float.mul_add(a.x, b.x, a.y * b.y) + float.mul_add(a.z, b.z, a.w * b.w)`.
+pub fn dot(a: math3d.Quat, b: math3d.Quat) -> f32 noalloc {
+    float.mul_add(a.x, b.x, a.y * b.y) + float.mul_add(a.z, b.z, a.w * b.w)
+}
+
+pub fn length_squared(q: math3d.Quat) -> f32 noalloc {
+    dot(q, q)
+}
+
+pub fn length(q: math3d.Quat) -> f32 noalloc {
+    float.sqrt(length_squared(q))
+}
+
+pub fn normalize(q: math3d.Quat) -> math3d.Quat noalloc {
+    let len = length(q)
+    new(q.x / len, q.y / len, q.z / len, q.w / len)
+}
+
+pub fn try_normalize(q: math3d.Quat) -> Option[math3d.Quat] {
+    let len = length(q)
+    if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
+        Some(new(q.x / len, q.y / len, q.z / len, q.w / len))
+    } else {
+        None
+    }
+}
+
+/// Exact multiplicative inverse `conjugate(q) / length_squared(q)`.
+/// Returns `None` if `length_squared(q)` is zero or non-finite.
+pub fn inverse(q: math3d.Quat) -> Option[math3d.Quat] {
+    let lsq = length_squared(q)
+    if float.gt(lsq, 0.0f32) && std.float.is_finite_f32(lsq) {
+        Some(new(-q.x / lsq, -q.y / lsq, -q.z / lsq, q.w / lsq))
+    } else {
+        None
+    }
+}
+
+/// Hamilton product `a * b` (applies `b`, then `a`).
+/// Each component is defined by a fixed right-nested `float.mul_add` chain.
+pub fn mul(a: math3d.Quat, b: math3d.Quat) -> math3d.Quat noalloc {
+    let x = float.mul_add(a.w, b.x, float.mul_add(a.x, b.w, float.mul_add(a.y, b.z, -(a.z * b.y))))
+    let y = float.mul_add(a.w, b.y, float.mul_add(-a.x, b.z, float.mul_add(a.y, b.w, a.z * b.x)))
+    let z = float.mul_add(a.w, b.z, float.mul_add(a.x, b.y, float.mul_add(-a.y, b.x, a.z * b.w)))
+    let w = float.mul_add(a.w, b.w, float.mul_add(-a.x, b.x, float.mul_add(-a.y, b.y, -(a.z *
+        b.z))))
+    new(x, y, z, w)
+}
+
+/// Rotates a 3D vector by unit quaternion `q`:
+/// `t = 2 * cross(q.xyz, v)`, result `v + q.w * t + cross(q.xyz, t)` using `float.mul_add`.
+pub fn rotate_vec3(q: math3d.Quat, v: math3d.Vec3) -> math3d.Vec3 noalloc {
+    let u = vec3.new(q.x, q.y, q.z)
+    let t = vec3.scale(vec3.cross(u, v), 2.0f32)
+    let uxt = vec3.cross(u, t)
+    vec3.new(
+        float.mul_add(q.w, t.x, v.x + uxt.x),
+        float.mul_add(q.w, t.y, v.y + uxt.y),
+        float.mul_add(q.w, t.z, v.z + uxt.z),
+    )
+}
+
+/// Normalized linear interpolation taking the shortest arc.
+/// Uses `float.mul_add` per component before normalizing.
+pub fn nlerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
+    let sign = if float.lt(dot(a, b), 0.0f32) {
+        -1.0f32
+    } else {
+        1.0f32
+    }
+    let bx = b.x * sign
+    let by = b.y * sign
+    let bz = b.z * sign
+    let bw = b.w * sign
+    let one_minus_t = 1.0f32 - t
+    normalize(new(
+        float.mul_add(t, bx, one_minus_t * a.x),
+        float.mul_add(t, by, one_minus_t * a.y),
+        float.mul_add(t, bz, one_minus_t * a.z),
+        float.mul_add(t, bw, one_minus_t * a.w),
+    ))
+}
+
+/// Shortest-arc spherical linear interpolation between unit quaternions `a` and `b`.
+/// Falls back to `nlerp` when `abs(dot(a, b)) > 0.9995`. Uses `std.float.acos_f32` and `sin_f32`.
+pub fn slerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat {
+    let mut d = dot(a, b)
+    let mut bx = b.x
+    let mut by = b.y
+    let mut bz = b.z
+    let mut bw = b.w
+    if float.lt(d, 0.0f32) {
+        d = -d
+        bx = -bx
+        by = -by
+        bz = -bz
+        bw = -bw
+    }
+    if float.gt(d, 0.9995f32) {
+        let one_minus_t = 1.0f32 - t
+        return normalize(new(
+            float.mul_add(t, bx, one_minus_t * a.x),
+            float.mul_add(t, by, one_minus_t * a.y),
+            float.mul_add(t, bz, one_minus_t * a.z),
+            float.mul_add(t, bw, one_minus_t * a.w),
+        ))
+    }
+    let clamped = std.float.clamp_f32(d, -1.0f32, 1.0f32)
+    let theta = std.float.acos_f32(clamped)
+    let sin_theta = std.float.sin_f32(theta)
+    let w0 = std.float.sin_f32((1.0f32 - t) * theta) / sin_theta
+    let w1 = std.float.sin_f32(t * theta) / sin_theta
+    normalize(new(
+        float.mul_add(w1, bx, w0 * a.x),
+        float.mul_add(w1, by, w0 * a.y),
+        float.mul_add(w1, bz, w0 * a.z),
+        float.mul_add(w1, bw, w0 * a.w),
+    ))
+}
+
+pub fn eq(a: math3d.Quat, b: math3d.Quat) -> bool noalloc {
+    float.eq(a.x, b.x) && float.eq(a.y, b.y) && float.eq(a.z, b.z) && float.eq(a.w, b.w)
+}
+
+pub fn bits_eq(a: math3d.Quat, b: math3d.Quat) -> bool noalloc {
+    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
+        float.to_bits32(a.z) == float.to_bits32(b.z) && float.to_bits32(a.w) == float.to_bits32(b.w)
+}
+
+pub fn is_finite(q: math3d.Quat) -> bool {
+    std.float.is_finite_f32(q.x) && std.float.is_finite_f32(q.y) && std.float.is_finite_f32(q.z) &&
+        std.float.is_finite_f32(q.w)
+}
+
+pub fn approx_eq(a: math3d.Quat, b: math3d.Quat, tol: f32) -> bool noalloc {
+    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
+        float.abs(a.z - b.z), tol) && float.le(float.abs(a.w - b.w), tol)
+}

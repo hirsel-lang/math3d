@@ -1,0 +1,205 @@
+/// Cross-architecture and cross-backend determinism law.
+///
+/// Why a pinned SHA-256 hash is a valid oracle here:
+/// This law does not claim the hash is mathematically derived by hand; rather, it pins
+/// bit-for-bit agreement across targets (`x86_64-unknown-linux-gnu` and
+/// `aarch64-apple-darwin`) and compiler backends (Cranelift and LLVM) with the local
+/// `Simd[f32, 4]` hot paths active. Any target, ISA level, or backend that produces a
+/// different rounding, NaN bit pattern, FMA contraction, or query order will hash to a
+/// different digest and fail this law.
+fn hash_u32(mut h: std.sha256.Sha256, v: u32) {
+    let mut b: Bytes = list.with_capacity(4)
+    list.put_word_le(mut b, v)
+    std.sha256.add(mut h, b, 0, 4)
+}
+
+fn hash_f32(mut h: std.sha256.Sha256, v: f32) {
+    hash_u32(mut h, float.to_bits32(v))
+}
+
+fn hash_vec3(mut h: std.sha256.Sha256, v: Vec3) {
+    hash_f32(mut h, v.x)
+    hash_f32(mut h, v.y)
+    hash_f32(mut h, v.z)
+}
+
+fn hash_quat(mut h: std.sha256.Sha256, q: Quat) {
+    hash_f32(mut h, q.x)
+    hash_f32(mut h, q.y)
+    hash_f32(mut h, q.z)
+    hash_f32(mut h, q.w)
+}
+
+fn hash_mat4(mut h: std.sha256.Sha256, m: Mat4) {
+    let mut b: Bytes = list.with_capacity(64)
+    pack.put_mat4(mut b, m)
+    std.sha256.add(mut h, b, 0, 64)
+}
+
+fn det_rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
+    let t: f32 = float.narrow(std.rand.float64(mut rng))
+    float.mul_add(hi - lo, t, lo)
+}
+
+fn det_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
+    vec3.new(
+        det_rand_f32(mut rng, lo, hi),
+        det_rand_f32(mut rng, lo, hi),
+        det_rand_f32(mut rng, lo, hi),
+    )
+}
+
+fn digest_hex(digest: Inline[u8, 32]) -> String {
+    let mut raw: Bytes = list.with_capacity(32)
+    for i in 0u64 .. 32 {
+        list.push(mut raw, digest[i])
+    }
+    let mut out = ""
+    std.hex.encode(mut out, raw)
+    out
+}
+
+fn run_determinism_scenario() -> String {
+    let mut h = std.sha256.start()
+    let mut rng = std.rand.new(0x4222d37eu64, 0x0123456789abcdefu64)
+    // 1. Seeded quaternion, slerp, and Mat4 multiply/inverse/look-at/perspective chain.
+    let mut q_acc = quat.identity()
+    let mut m_acc = mat4.identity()
+    for i in 0u64 .. 32 {
+        let axis = det_rand_vec3(mut rng, -1.0f32, 1.0f32)
+        let angle = det_rand_f32(mut rng, -PI, PI)
+        let q = quat.from_axis_angle(axis, angle)
+        q_acc = quat.normalize(quat.mul(q_acc, q))
+        let q_mid = quat.slerp(q_acc, q, det_rand_f32(mut rng, 0.0f32, 1.0f32))
+        hash_quat(mut h, q_acc)
+        hash_quat(mut h, q_mid)
+        let t = det_rand_vec3(mut rng, -10.0f32, 10.0f32)
+        let s = det_rand_vec3(mut rng, 0.5f32, 2.0f32)
+        let m = mat4.from_trs(t, q_mid, s)
+        m_acc = mat4.mul(m_acc, m)
+        hash_mat4(mut h, m)
+        if i % 4 == 0 {
+            if let Some(inv) = mat4.inverse(m) {
+                hash_mat4(mut h, mat4.mul(m, inv))
+            }
+            m_acc = m
+        }
+    }
+    let cam_view = mat4.look_at_rh(
+        vec3.new(12.0f32, 6.0f32, 18.0f32),
+        vec3.new(-1.0f32, 2.0f32, -3.0f32),
+        vec3.unit_y(),
+    )
+    let proj = mat4.perspective_reversed_z_rh(1.2f32, 16.0f32 / 9.0f32, 0.1f32, 250.0f32)
+    let vp = mat4.mul(proj, cam_view)
+    hash_mat4(mut h, vp)
+    let frustum = query.frustum_from_view_proj(vp)
+    // 2. Batch SIMD point and direction transforms + packed GPU vertex buffer.
+    let mut pts: List[Vec3] = list.with_capacity(67)
+    for _ in 0u64 .. 67 {
+        list.push(mut pts, det_rand_vec3(mut rng, -40.0f32, 40.0f32))
+    }
+    let xformed_p = mat4.transform_points(m_acc, pts)
+    let xformed_d = mat4.transform_directions(m_acc, pts)
+    let mut gpu_buf: Bytes = list.new()
+    for i in 0u64 .. 67 {
+        let n = vec3.normalize(xformed_d[i])
+        let uv = vec2.new(xformed_p[i].x * 0.01f32, xformed_p[i].z * 0.01f32)
+        pack.put_vertex_pos_norm_uv(mut gpu_buf, xformed_p[i], n, uv)
+    }
+    std.sha256.add(mut h, gpu_buf, 0, list.len(gpu_buf))
+    // 3. BVH SAH build, spatial hash grid, ray/box/capsule/frustum queries.
+    let mut items: List[BvhItem] = list.with_capacity(96)
+    let mut sg = match grid.new(5.0f32) {
+        Ok(v) => v,
+        Error(_) => fail("unreachable"),
+    }
+    for i in 0u64 .. 96 {
+        let id: u32 = int.narrow(i * 11 + 7)
+        let c = det_rand_vec3(mut rng, -30.0f32, 30.0f32)
+        let he = det_rand_vec3(mut rng, 0.4f32, 3.2f32)
+        let b = query.aabb_from_center_half_extents(c, he)
+        list.push(mut items, BvhItem(id: id, bounds: b))
+        grid.insert(mut sg, id, b)
+        hash_u32(mut h, if query.frustum_intersects_aabb(frustum, b) {
+            1u32
+        } else {
+            0u32
+        })
+    }
+    for i in 0u64 .. 16 {
+        let id: u32 = int.narrow(i * 33 + 7)
+        let _ = grid.remove(mut sg, id)
+    }
+    let tree = bvh.build(items)
+    hash_u32(mut h, int.narrow(bvh.node_count(tree)))
+    for r in 0u64 .. 64 {
+        let orig = det_rand_vec3(mut rng, -40.0f32, 40.0f32)
+        let mut dir = det_rand_vec3(mut rng, -1.0f32, 1.0f32)
+        if r % 8 == 0 {
+            dir = vec3.new(0.0f32, dir.y, dir.z)
+        }
+        let ray = query.ray_new(orig, dir)
+        match bvh.query_ray_closest(tree, ray, 0.0f32, 150.0f32) {
+            Some(hit) => {
+                hash_u32(mut h, 1u32)
+                hash_u32(mut h, hit.id)
+                hash_f32(mut h, hit.t)
+            },
+            None => hash_u32(mut h, 0u32),
+        }
+        let all = bvh.query_ray_all(tree, ray, 0.0f32, 150.0f32)
+        hash_u32(mut h, int.narrow(list.len(all)))
+        for hit in all {
+            hash_u32(mut h, hit.id)
+            hash_f32(mut h, hit.t)
+        }
+        let qbox = query.aabb_from_center_half_extents(
+            det_rand_vec3(mut rng, -25.0f32, 25.0f32),
+            det_rand_vec3(mut rng, 1.0f32, 6.0f32),
+        )
+        let bvh_ids = bvh.query_aabb(tree, qbox)
+        hash_u32(mut h, int.narrow(list.len(bvh_ids)))
+        for id in bvh_ids {
+            hash_u32(mut h, id)
+        }
+        let grid_ids = grid.query_aabb(sg, qbox)
+        hash_u32(mut h, int.narrow(list.len(grid_ids)))
+        for id in grid_ids {
+            hash_u32(mut h, id)
+        }
+        let cap = query.capsule_new(
+            det_rand_vec3(mut rng, -15.0f32, 15.0f32),
+            det_rand_vec3(mut rng, -15.0f32, 15.0f32),
+            det_rand_f32(mut rng, 0.3f32, 2.0f32),
+        )
+        match query.ray_capsule(ray, cap, 0.0f32, 150.0f32) {
+            Some(t) => {
+                hash_u32(mut h, 1u32)
+                hash_f32(mut h, t)
+            },
+            None => hash_u32(mut h, 0u32),
+        }
+        hash_f32(mut h, query.capsule_aabb_distance_squared(cap, qbox))
+        hash_u32(mut h, if query.capsule_aabb(cap, qbox) {
+            1u32
+        } else {
+            0u32
+        })
+    }
+    digest_hex(std.sha256.finish(h))
+}
+
+const EXPECTED_SCENARIO_SHA256: String =
+    "dffadfda31f18fd49a5dfb24fb976d94fb90c4443970acfc3f0a13cec0e5265a"
+
+/// bug: Target-specific float rounding, FMA contraction drift, SIMD lane mismatch, or non-deterministic spatial ordering.
+/// oracle: Pinned SHA-256 digest of all IEEE 754 f32 bit patterns and query IDs across x86_64/aarch64 and Cranelift/LLVM.
+@test
+pub fn cross_arch_and_backend_determinism_hash() -> Result[(), String] {
+    let got = run_determinism_scenario()
+    if got != EXPECTED_SCENARIO_SHA256 {
+        return Error("determinism hash mismatch: got \(got), expected \(EXPECTED_SCENARIO_SHA256)")
+    }
+    Ok(())
+}

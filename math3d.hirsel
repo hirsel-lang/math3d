@@ -1,0 +1,119 @@
+/// Deterministic single-precision (f32) 3D math types for realtime simulation and rendering.
+///
+/// Every vector, quaternion, and matrix stores scalar `f32` fields so types remain
+/// plain, codec-derivable, and layout-stable while hot operations use local
+/// `Simd[f32, 4]` packets under SEM-11. All floating-point results follow SEM-2
+/// (round-to-nearest-even, no hidden contraction, one canonical NaN).
+pub type Vec2: codec {
+    x: f32,
+    y: f32
+}
+
+pub type Vec3: codec {
+    x: f32,
+    y: f32,
+    z: f32
+}
+
+pub type Vec4: codec {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32
+}
+
+/// Unit quaternion representing a 3D rotation `(x, y, z, w)` where `w` is the scalar part.
+pub type Quat: codec {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32
+}
+
+/// Column-major 4x4 matrix (`x`, `y`, `z`, `w` are columns 0..3), matching OpenGL,
+/// Vulkan, and Metal shader uniform layouts.
+pub type Mat4: codec {
+    x: Vec4,
+    y: Vec4,
+    z: Vec4,
+    w: Vec4
+}
+
+/// Axis-aligned bounding box with `min <= max` on every axis.
+pub type Aabb: codec {
+    min: Vec3,
+    max: Vec3
+}
+
+/// Capsule defined by line segment `[a, b]` and non-negative `radius`.
+pub type Capsule: codec {
+    a: Vec3,
+    b: Vec3,
+    radius: f32
+}
+
+/// Parametric ray `origin + t * dir`.
+pub type Ray: codec {
+    origin: Vec3,
+    dir: Vec3
+}
+
+/// Plane defined by `dot(normal, p) + d >= 0` for points inside the positive half-space.
+pub type Plane: codec {
+    normal: Vec3,
+    d: f32
+}
+
+/// Six-plane view frustum; a point is inside when `dot(normal, p) + d >= 0` for all six planes.
+pub type Frustum: codec {
+    left: Plane,
+    right: Plane,
+    bottom: Plane,
+    top: Plane,
+    near: Plane,
+    far: Plane
+}
+
+/// Entry and exit ray parameters of a ray-AABB intersection.
+pub type RayAabbHit: codec {
+    t_min: f32,
+    t_max: f32
+}
+
+/// Hit produced by a spatial ray query against indexed items.
+pub type RayHit: codec {
+    t: f32,
+    id: u32
+}
+
+/// Indexed bounding box stored in a BVH.
+pub type BvhItem: codec {
+    id: u32,
+    bounds: Aabb
+}
+
+/// Closest-point contact between a capsule and an AABB.
+pub type CapsuleAabbHit: codec {
+    point_capsule: Vec3,
+    point_aabb: Vec3,
+    normal: Vec3,
+    depth: f32
+}
+
+pub const PI: f32 = std.float.PI_F32
+
+pub const TAU: f32 = std.float.TAU_F32
+
+pub const FRAC_PI_2: f32 = std.float.FRAC_PI_2_F32
+
+pub const FRAC_PI_4: f32 = std.float.FRAC_PI_4_F32
+
+pub const EPSILON: f32 = std.float.EPSILON_F32
+
+pub const INFINITY: f32 = std.float.INFINITY_F32
+
+pub const NEG_INFINITY: f32 = std.float.NEG_INFINITY_F32
+
+pub const MAX: f32 = std.float.MAX_F32
+
+pub const MIN: f32 = std.float.MIN_F32

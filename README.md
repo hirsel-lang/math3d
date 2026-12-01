@@ -1,0 +1,18 @@
+# hirsel.ai/math3d
+
+Deterministic single-precision (`f32`) 3D math, geometric queries, spatial structures, and GPU buffer writers for Hirsel.
+
+## Modules
+
+- `math3d`: Core `f32` types (`Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat4`, `Aabb`, `Capsule`, `Ray`, `Plane`, `Frustum`, `RayAabbHit`, `RayHit`, `BvhItem`, `CapsuleAabbHit`) and constants.
+- `vec2`, `vec3`, `vec4`: Vector algebra with documented `float.mul_add` definitions.
+- `quat`: Quaternion multiply, conjugate, normalize, inverse, axis-angle, vector rotation, `nlerp`, and `slerp`.
+- `mat4`: Column-major 4×4 matrix operations, cofactor inverse, transpose, right-handed look-at, reversed-Z perspective projection, and local `Simd[f32, 4]` matrix multiply and batch point/direction transforms.
+- `query`: `Simd[f32, 4]` AABB overlap and branchless zero-dir-safe ray-AABB slab tests, exact ray-capsule intersection, closed-form piecewise-quadratic capsule-AABB distance/contact, and Gribb-Hartmann frustum plane extraction and culling.
+- `grid`: 3D spatial hash grid (`insert`, `remove`, `query_aabb`) returning results in canonical ascending `id` order.
+- `bvh`: Static 12-bin SAH BVH (`build`, `query_ray_closest`, `query_ray_all`, `query_aabb`) with local `Simd[f32, 4]` node tests and canonical ordering.
+- `pack`: Little-endian IEEE 754 `f32` writers and readers into/from `Bytes` for GPU vertex and uniform buffers.
+
+## Determinism
+
+All operations follow Hirsel SEM-2 (round-to-nearest-even, explicit `float.mul_add`, one canonical NaN) and SEM-11 (`Simd[f32, 4]`), producing bit-identical results across `x86_64` and `aarch64` and across Cranelift and LLVM backends.

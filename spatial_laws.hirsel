@@ -1,0 +1,198 @@
+/// Spatial structure laws verifying BVH and 3D hash grid against linear-scan oracles in defined order.
+fn s_rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
+    let t: f32 = float.narrow(std.rand.float64(mut rng))
+    float.mul_add(hi - lo, t, lo)
+}
+
+fn s_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
+    vec3.new(
+        s_rand_f32(mut rng, lo, hi),
+        s_rand_f32(mut rng, lo, hi),
+        s_rand_f32(mut rng, lo, hi),
+    )
+}
+
+fn s_rand_aabb(mut rng: std.rand.Pcg, extent: f32, max_half: f32) -> Aabb {
+    let c = s_rand_vec3(mut rng, -extent, extent)
+    let h = s_rand_vec3(mut rng, 0.15f32, max_half)
+    query.aabb_from_center_half_extents(c, h)
+}
+
+fn linear_box_oracle(items: List[BvhItem], box: Aabb) -> List[u32] {
+    let mut out: List[u32] = list.new()
+    for item in items {
+        if query.aabb_overlaps(item.bounds, box) {
+            list.push(mut out, item.id)
+        }
+    }
+    list.sort_ordered(mut out)
+    out
+}
+
+fn linear_ray_all_oracle(items: List[BvhItem], ray: Ray, t_min: f32, t_max: f32) -> List[RayHit] {
+    let mut out: List[RayHit] = list.new()
+    for item in items {
+        if let Some(hit) = query.ray_aabb(ray, item.bounds, t_min, t_max) {
+            list.push(mut out, RayHit(t: hit.t_min, id: item.id))
+        }
+    }
+    std.list.sort(mut out, fn(a: RayHit, b: RayHit) -> Order {
+        match float.total_order(a.t, b.t) {
+            Equal => if a.id < b.id {
+                Less
+            } else if a.id > b.id {
+                Greater
+            } else {
+                Equal
+            },
+            other => other,
+        }
+    })
+    out
+}
+
+fn u32_lists_equal(a: List[u32], b: List[u32]) -> bool {
+    let n = list.len(a)
+    if n != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. n {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn hit_lists_equal(a: List[RayHit], b: List[RayHit]) -> bool {
+    let n = list.len(a)
+    if n != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. n {
+        if a[i].id != b[i].id || float.to_bits32(a[i].t) != float.to_bits32(b[i].t) {
+            return false
+        }
+    }
+    true
+}
+
+/// bug: SAH BVH drops primitives on split, mis-prunes SIMD node bounds, or returns non-canonical order.
+/// oracle: Linear scan over all items sorted by ascending `id` (box) or `(total_order(t), id)` (ray) on 120 items and 200 queries.
+@test
+pub fn bvh_ray_and_box_queries_match_linear_oracle_in_order() -> Result[(), String] {
+    let mut rng = std.rand.new(0x42220201u64, 0xabcdef01u64)
+    let mut items: List[BvhItem] = list.new()
+    for i in 0u64 .. 120 {
+        // Assign scrambled non-monotonic IDs to test canonical ordering.
+        let id: u32 = int.narrow((i * 37 + 13) % 1000)
+        list.push(mut items, BvhItem(id: id, bounds: s_rand_aabb(mut rng, 25.0f32, 3.0f32)))
+    }
+    let tree = bvh.build(items)
+    if bvh.len(tree) != 120 {
+        return Error("bvh.len mismatch")
+    }
+    // Box queries
+    for _ in 0u64 .. 120 {
+        let q = s_rand_aabb(mut rng, 28.0f32, 6.0f32)
+        let got = bvh.query_aabb(tree, q)
+        let want = linear_box_oracle(items, q)
+        if !u32_lists_equal(got, want) {
+            return Error("bvh.query_aabb disagreed with linear oracle")
+        }
+    }
+    // Ray queries (all and closest)
+    for r in 0u64 .. 150 {
+        let origin = s_rand_vec3(mut rng, -35.0f32, 35.0f32)
+        let mut dir = s_rand_vec3(mut rng, -1.0f32, 1.0f32)
+        if r % 10 == 0 {
+            dir = vec3.new(0.0f32, dir.y, dir.z)
+        }
+        let ray = query.ray_new(origin, dir)
+        let got_all = bvh.query_ray_all(tree, ray, 0.0f32, 120.0f32)
+        let want_all = linear_ray_all_oracle(items, ray, 0.0f32, 120.0f32)
+        if !hit_lists_equal(got_all, want_all) {
+            return Error("bvh.query_ray_all disagreed with linear oracle")
+        }
+        let got_closest = bvh.query_ray_closest(tree, ray, 0.0f32, 120.0f32)
+        let want_closest = if list.len(want_all) == 0 {
+            None
+        } else {
+            Some(want_all[0])
+        }
+        match (got_closest, want_closest) {
+            (None, None) => (),
+            (Some(g), Some(w)) => {
+                if g.id != w.id || float.to_bits32(g.t) != float.to_bits32(w.t) {
+                    return Error("bvh.query_ray_closest disagreed with linear oracle")
+                }
+            },
+            _ => return Error("bvh.query_ray_closest hit/miss disagreed with linear oracle"),
+        }
+    }
+    // Identical centroids force median fallback; verify all items still found.
+    let mut stacked: List[BvhItem] = list.new()
+    for i in 0u64 .. 16 {
+        let id: u32 = int.narrow(100 - i)
+        list.push(
+            mut stacked,
+            BvhItem(id: id, bounds: query.aabb_new(vec3.zero(), vec3.one())),
+        )
+    }
+    let stacked_bvh = bvh.build(stacked)
+    let got_stacked = bvh.query_aabb(stacked_bvh, query.aabb_new(vec3.zero(), vec3.one()))
+    if !u32_lists_equal(got_stacked, linear_box_oracle(stacked, query.aabb_new(vec3.zero(),
+        vec3.one()))) {
+        return Error("bvh with identical centroids lost items or broke ordering")
+    }
+    Ok(())
+}
+
+/// bug: Spatial hash grid misses cells on negative coordinates, leaks removed entries, or returns duplicates/unsorted IDs.
+/// oracle: Linear scan over live entries sorted by ascending `id` across inserts, updates, and removals.
+@test
+pub fn spatial_grid_insert_remove_and_query_match_linear_oracle() -> Result[(), String] {
+    let mut g = match grid.new(4.0f32) {
+        Ok(v) => v,
+        Error(_) => return Error("grid.new failed on valid cell_size"),
+    }
+    let mut rng = std.rand.new(0x42220202u64, 0xfedcba98u64)
+    let mut live: Map[u32, Aabb] = map.new()
+    // Insert 80 boxes across negative and positive coordinates.
+    for i in 0u64 .. 80 {
+        let id: u32 = int.narrow(i * 3 + 1)
+        let box = s_rand_aabb(mut rng, 20.0f32, 3.5f32)
+        grid.insert(mut g, id, box)
+        map.insert(mut live, id, box)
+    }
+    // Remove every third entry and update every fifth entry.
+    for i in 0u64 .. 80 {
+        let id: u32 = int.narrow(i * 3 + 1)
+        if i % 3 == 0 {
+            if !grid.remove(mut g, id) {
+                return Error("grid.remove returned false for present id")
+            }
+            let _ = map.remove(mut live, id)
+        } else if i % 5 == 0 {
+            let moved = s_rand_aabb(mut rng, 20.0f32, 3.5f32)
+            grid.insert(mut g, id, moved)
+            map.insert(mut live, id, moved)
+        }
+    }
+    if grid.len(g) != map.len(live) {
+        return Error("grid.len disagreed with live oracle count")
+    }
+    let mut oracle_items: List[BvhItem] = list.new()
+    for (k, v) in live {
+        list.push(mut oracle_items, BvhItem(id: k, bounds: v))
+    }
+    for _ in 0u64 .. 120 {
+        let q = s_rand_aabb(mut rng, 22.0f32, 5.5f32)
+        let got = grid.query_aabb(g, q)
+        let want = linear_box_oracle(oracle_items, q)
+        if !u32_lists_equal(got, want) {
+            return Error("grid.query_aabb disagreed with linear oracle")
+        }
+    }
+    Ok(())
+}
