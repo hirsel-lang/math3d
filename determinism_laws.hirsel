@@ -50,13 +50,9 @@ fn det_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
 }
 
 fn digest_hex(digest: Inline[u8, 32]) -> String {
-    let mut raw: Bytes = list.with_capacity(32)
-    for i in 0u64 .. 32 {
-        list.push(mut raw, digest[i])
-    }
-    let mut out = ""
-    std.hex.encode(mut out, raw)
-    out
+    let mut text = string.new()
+    std.hex.encode(mut text, bytebuf.view_inline(digest, 0, 32))
+    take text
 }
 
 fn run_determinism_scenario() -> String {
