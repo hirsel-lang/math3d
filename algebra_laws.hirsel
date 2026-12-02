@@ -167,9 +167,9 @@ pub fn mat4_inverse_transpose_and_simd_batch_parity() -> Result[(), String] {
         if !mat4.approx_eq(prod, ident, 5.0e-5f32) {
             return Error("M * M^-1 deviated from identity")
         }
-        if f32_ulp_distance(prod.x.x, 1.0f32) > 256u32 || f32_ulp_distance(prod.y.y, 1.0f32) >
-            256u32 || f32_ulp_distance(prod.z.z, 1.0f32) > 256u32 || f32_ulp_distance(prod.w.w,
-            1.0f32) > 256u32 {
+        if f32_ulp_distance(simd.extract(prod.x, 0), 1.0f32) > 256u32 || f32_ulp_distance(
+            simd.extract(prod.y, 1), 1.0f32) > 256u32 || f32_ulp_distance(simd.extract(prod.z, 2),
+            1.0f32) > 256u32 || f32_ulp_distance(simd.extract(prod.w, 3), 1.0f32) > 256u32 {
             return Error("M * M^-1 diagonal ULP bound exceeded")
         }
         let tt = mat4.transpose(mat4.transpose(m))
@@ -254,12 +254,25 @@ pub fn pack_writes_little_endian_column_major_gpu_bytes() -> Result[(), String] 
     if list.len(mb) != 64 {
         return Error("put_mat4 did not emit 64 bytes")
     }
-    // Column 1 row 0 is m.y.x == 5.0 at byte offset 16.
-    if !float.eq(pack.read_f32(mb, 16), 5.0f32) {
-        return Error("put_mat4 is not column-major")
+    for i in 0u64 .. 16u64 {
+        let expected: f32 = float.from_int(i + 1)
+        let actual: u32 = list.word_le(mb, i * 4)
+        if actual != float.to_bits32(expected) {
+            return Error("put_mat4 did not write each column in lane order")
+        }
     }
     if !mat4.bits_eq(pack.read_mat4(mb, 0), m) {
         return Error("put_mat4 / read_mat4 round-trip mismatch")
+    }
+    let codec: std.codec.Codec[math3d.Mat4] = std.codec.of()
+    let mut encoded: Bytes = list.with_capacity(64)
+    result.unwrap(std.codec.encode(codec, mut encoded, m))
+    if encoded != mb || !mat4.bits_eq(result.unwrap(std.codec.decode(codec, mb)), m) {
+        return Error("derived Mat4 codec differs from the packed column layout")
+    }
+    list.set_word_le(mut encoded, 60, 0x7fc00001u32)
+    let Error(Invalid(60)) = std.codec.decode(codec, encoded) else {
+        return Error("derived Mat4 codec accepted a noncanonical NaN")
     }
     let mut vb: Bytes = list.new()
     pack.put_vertex_pos_norm_uv(

@@ -1,8 +1,6 @@
 /// Deterministic single-precision (f32) 3D math types for realtime simulation and rendering.
 ///
-/// Every vector, quaternion, and matrix stores scalar `f32` fields so types remain
-/// plain, codec-derivable, and layout-stable while hot operations use local
-/// `Simd[f32, 4]` packets under SEM-11. All floating-point results follow SEM-2
+/// Matrices store four SIMD columns. All floating-point results follow SEM-2
 /// (round-to-nearest-even, no hidden contraction, one canonical NaN).
 pub type Vec2: codec {
     x: f32,
@@ -33,10 +31,10 @@ pub type Quat: codec {
 /// Column-major 4x4 matrix (`x`, `y`, `z`, `w` are columns 0..3), matching OpenGL,
 /// Vulkan, and Metal shader uniform layouts.
 pub type Mat4: codec {
-    x: Vec4,
-    y: Vec4,
-    z: Vec4,
-    w: Vec4
+    x: Simd[f32, 4],
+    y: Simd[f32, 4],
+    z: Simd[f32, 4],
+    w: Simd[f32, 4]
 }
 
 /// Axis-aligned bounding box with `min <= max` on every axis.

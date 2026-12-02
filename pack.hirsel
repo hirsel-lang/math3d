@@ -3,7 +3,7 @@
 /// Matrices are written in column-major order (`x`, `y`, `z`, `w` columns, 64 bytes),
 /// matching OpenGL, Vulkan, and Metal shader uniform and storage buffer layouts.
 pub fn put_f32(mut out: Bytes, v: f32) {
-    list.put_word_le(mut out, float.to_bits32(v))
+    std.codec.put_f32(mut out, v)
 }
 
 pub fn put_vec2(mut out: Bytes, v: math3d.Vec2) {
@@ -35,13 +35,18 @@ pub fn put_quat(mut out: Bytes, q: math3d.Quat) {
     put_f32(mut out, q.w)
 }
 
+fn put_column(mut out: Bytes, col: Simd[f32, 4]) {
+    let packet: Simd[u8, 16] = simd.cast(simd.to_bits(col))
+    list.put_lanes(mut out, packet, 16)
+}
+
 /// Appends a column-major `Mat4` (64 bytes: columns `x`, `y`, `z`, `w`).
 pub fn put_mat4(mut out: Bytes, m: math3d.Mat4) {
     list.reserve(mut out, 64)
-    put_vec4(mut out, m.x)
-    put_vec4(mut out, m.y)
-    put_vec4(mut out, m.z)
-    put_vec4(mut out, m.w)
+    put_column(mut out, m.x)
+    put_column(mut out, m.y)
+    put_column(mut out, m.z)
+    put_column(mut out, m.w)
 }
 
 /// Appends a packed 32-byte mesh vertex `(position: Vec3, normal: Vec3, uv: Vec2)`.
@@ -104,11 +109,13 @@ pub fn read_vec4(buf: Bytes, at: u64) -> math3d.Vec4 noalloc {
     )
 }
 
+fn read_column(buf: Bytes, at: u64) -> Simd[f32, 4] noalloc {
+    let packet: Simd[u8, 16] = list.lanes(buf, at)
+    let words: Simd[u32, 4] = simd.cast(packet)
+    simd.from_bits(words)
+}
+
 pub fn read_mat4(buf: Bytes, at: u64) -> math3d.Mat4 noalloc {
-    mat4.from_cols(
-        read_vec4(buf, at),
-        read_vec4(buf, at + 16),
-        read_vec4(buf, at + 32),
-        read_vec4(buf, at + 48),
-    )
+    math3d.Mat4(x: read_column(buf, at), y: read_column(buf, at + 16), z: read_column(buf, at + 32),
+        w: read_column(buf, at + 48))
 }

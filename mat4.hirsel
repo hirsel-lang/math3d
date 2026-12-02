@@ -2,7 +2,7 @@
 ///
 /// Hot operations (`mul`, `mul_vec4`, `transform_point`, `project_point`,
 /// `transform_direction`, `transform_points`, `transform_directions`) execute on
-/// local `Simd[f32, 4]` packets with explicit `simd.mul_add` chains.
+/// stored SIMD columns with explicit `simd.mul_add` chains.
 fn vec4_to_simd(v: math3d.Vec4) -> Simd[f32, 4] noalloc {
     let arr: Inline[f32, 4] =[v.x, v.y, v.z, v.w]
     simd.from(arr)
@@ -22,7 +22,7 @@ pub fn from_cols(
     z: math3d.Vec4,
     w: math3d.Vec4,
 ) -> math3d.Mat4 noalloc {
-    math3d.Mat4(x: x, y: y, z: z, w: w)
+    math3d.Mat4(x: vec4_to_simd(x), y: vec4_to_simd(y), z: vec4_to_simd(z), w: vec4_to_simd(w))
 }
 
 pub fn identity() -> math3d.Mat4 noalloc {
@@ -85,93 +85,61 @@ pub fn from_trs(
     scale: math3d.Vec3,
 ) -> math3d.Mat4 noalloc {
     let r = from_quat(rotation)
-    from_cols(
-        vec4.scale(r.x, scale.x),
-        vec4.scale(r.y, scale.y),
-        vec4.scale(r.z, scale.z),
-        vec4.new(translation.x, translation.y, translation.z, 1.0f32),
+    math3d.Mat4(
+        x: simd.mul(r.x, simd.splat(scale.x)),
+        y: simd.mul(r.y, simd.splat(scale.y)),
+        z: simd.mul(r.z, simd.splat(scale.z)),
+        w: simd.from([translation.x, translation.y, translation.z, 1.0f32]),
     )
 }
 
 pub fn transpose(m: math3d.Mat4) -> math3d.Mat4 noalloc {
-    from_cols(
-        vec4.new(m.x.x, m.y.x, m.z.x, m.w.x),
-        vec4.new(m.x.y, m.y.y, m.z.y, m.w.y),
-        vec4.new(m.x.z, m.y.z, m.z.z, m.w.z),
-        vec4.new(m.x.w, m.y.w, m.z.w, m.w.w),
+    let xy_lo = simd.shuffle(m.x, m.y,[0u8, 4, 1, 5])
+    let zw_lo = simd.shuffle(m.z, m.w,[0u8, 4, 1, 5])
+    let xy_hi = simd.shuffle(m.x, m.y,[2u8, 6, 3, 7])
+    let zw_hi = simd.shuffle(m.z, m.w,[2u8, 6, 3, 7])
+    math3d.Mat4(
+        x: simd.shuffle(xy_lo, zw_lo,[0u8, 1, 4, 5]),
+        y: simd.shuffle(xy_lo, zw_lo,[2u8, 3, 6, 7]),
+        z: simd.shuffle(xy_hi, zw_hi,[0u8, 1, 4, 5]),
+        w: simd.shuffle(xy_hi, zw_hi,[2u8, 3, 6, 7]),
     )
 }
 
-fn mul_col_simd(
-    ax: Simd[f32, 4],
-    ay: Simd[f32, 4],
-    az: Simd[f32, 4],
-    aw: Simd[f32, 4],
-    c: math3d.Vec4,
-) -> math3d.Vec4 noalloc {
-    let bx: Simd[f32, 4] = simd.splat(c.x)
-    let by: Simd[f32, 4] = simd.splat(c.y)
-    let bz: Simd[f32, 4] = simd.splat(c.z)
-    let bw: Simd[f32, 4] = simd.splat(c.w)
-    let p3 = simd.mul(aw, bw)
-    let p2 = simd.mul_add(az, bz, p3)
-    let p1 = simd.mul_add(ay, by, p2)
-    let p0 = simd.mul_add(ax, bx, p1)
-    simd_to_vec4(p0)
+fn mul_column(m: math3d.Mat4, col: Simd[f32, 4]) -> Simd[f32, 4] noalloc {
+    let x: Simd[f32, 4] = simd.splat(simd.extract(col, 0))
+    let y: Simd[f32, 4] = simd.splat(simd.extract(col, 1))
+    let z: Simd[f32, 4] = simd.splat(simd.extract(col, 2))
+    let w: Simd[f32, 4] = simd.splat(simd.extract(col, 3))
+    simd.mul_add(m.x, x, simd.mul_add(m.y, y, simd.mul_add(m.z, z, simd.mul(m.w, w))))
 }
 
-/// Matrix-vector product `m * v`, evaluated on local `Simd[f32, 4]` column packets
-/// with right-nested `simd.mul_add`:
-/// `fma(m.x, v.x, fma(m.y, v.y, fma(m.z, v.z, m.w * v.w)))`.
+/// Matrix-vector product `fma(m.x, v.x, fma(m.y, v.y, fma(m.z, v.z, m.w * v.w)))`.
 pub fn mul_vec4(m: math3d.Mat4, v: math3d.Vec4) -> math3d.Vec4 noalloc {
-    let mx = vec4_to_simd(m.x)
-    let my = vec4_to_simd(m.y)
-    let mz = vec4_to_simd(m.z)
-    let mw = vec4_to_simd(m.w)
-    mul_col_simd(mx, my, mz, mw, v)
+    simd_to_vec4(mul_column(m, vec4_to_simd(v)))
 }
 
-/// Matrix-matrix product `a * b`, evaluated on local `Simd[f32, 4]` column packets
-/// with the same right-nested `simd.mul_add` chain as `mul_vec4`.
+/// Matrix-matrix product with the same right-nested FMA chain as `mul_vec4`.
 pub fn mul(a: math3d.Mat4, b: math3d.Mat4) -> math3d.Mat4 noalloc {
-    let ax = vec4_to_simd(a.x)
-    let ay = vec4_to_simd(a.y)
-    let az = vec4_to_simd(a.z)
-    let aw = vec4_to_simd(a.w)
-    from_cols(
-        mul_col_simd(ax, ay, az, aw, b.x),
-        mul_col_simd(ax, ay, az, aw, b.y),
-        mul_col_simd(ax, ay, az, aw, b.z),
-        mul_col_simd(ax, ay, az, aw, b.w),
-    )
+    math3d.Mat4(x: mul_column(a, b.x), y: mul_column(a, b.y), z: mul_column(a, b.z), w: mul_column(
+        a, b.w))
 }
 
-/// Affine point transform (`w = 1`, ignores perspective row `w`), defined with
-/// local `Simd[f32, 4]` right-nested `simd.mul_add`:
-/// `fma(m.x, p.x, fma(m.y, p.y, fma(m.z, p.z, m.w)))`.
+fn point_column(m: math3d.Mat4, p: math3d.Vec3) -> Simd[f32, 4] noalloc {
+    let px: Simd[f32, 4] = simd.splat(p.x)
+    let py: Simd[f32, 4] = simd.splat(p.y)
+    let pz: Simd[f32, 4] = simd.splat(p.z)
+    simd.mul_add(m.x, px, simd.mul_add(m.y, py, simd.mul_add(m.z, pz, m.w)))
+}
+
+/// Affine point transform (`w = 1`) with right-nested fused multiply-add.
 pub fn transform_point(m: math3d.Mat4, p: math3d.Vec3) -> math3d.Vec3 noalloc {
-    let mx = vec4_to_simd(m.x)
-    let my = vec4_to_simd(m.y)
-    let mz = vec4_to_simd(m.z)
-    let mw = vec4_to_simd(m.w)
-    let px: Simd[f32, 4] = simd.splat(p.x)
-    let py: Simd[f32, 4] = simd.splat(p.y)
-    let pz: Simd[f32, 4] = simd.splat(p.z)
-    let r = simd.mul_add(mx, px, simd.mul_add(my, py, simd.mul_add(mz, pz, mw)))
-    simd_to_vec3(r)
+    simd_to_vec3(point_column(m, p))
 }
 
-/// Projective point transform (`w = 1`, divides `(x, y, z)` by transformed `w`),
-/// using `Simd[f32, 4]` `simd.mul_add`.
+/// Projective point transform (`w = 1`), dividing by the transformed `w`.
 pub fn project_point(m: math3d.Mat4, p: math3d.Vec3) -> math3d.Vec3 noalloc {
-    let mx = vec4_to_simd(m.x)
-    let my = vec4_to_simd(m.y)
-    let mz = vec4_to_simd(m.z)
-    let mw = vec4_to_simd(m.w)
-    let px: Simd[f32, 4] = simd.splat(p.x)
-    let py: Simd[f32, 4] = simd.splat(p.y)
-    let pz: Simd[f32, 4] = simd.splat(p.z)
-    let r = simd.mul_add(mx, px, simd.mul_add(my, py, simd.mul_add(mz, pz, mw)))
+    let r = point_column(m, p)
     let w = simd.extract(r, 3)
     vec3.new(simd.extract(r, 0) / w, simd.extract(r, 1) / w, simd.extract(r, 2) / w)
 }
@@ -180,13 +148,10 @@ pub fn project_point(m: math3d.Mat4, p: math3d.Vec3) -> math3d.Vec3 noalloc {
 /// local `Simd[f32, 4]` right-nested `simd.mul_add`:
 /// `fma(m.x, d.x, fma(m.y, d.y, m.z * d.z))`.
 pub fn transform_direction(m: math3d.Mat4, d: math3d.Vec3) -> math3d.Vec3 noalloc {
-    let mx = vec4_to_simd(m.x)
-    let my = vec4_to_simd(m.y)
-    let mz = vec4_to_simd(m.z)
     let dx: Simd[f32, 4] = simd.splat(d.x)
     let dy: Simd[f32, 4] = simd.splat(d.y)
     let dz: Simd[f32, 4] = simd.splat(d.z)
-    let r = simd.mul_add(mx, dx, simd.mul_add(my, dy, simd.mul(mz, dz)))
+    let r = simd.mul_add(m.x, dx, simd.mul_add(m.y, dy, simd.mul(m.z, dz)))
     simd_to_vec3(r)
 }
 
@@ -195,18 +160,18 @@ pub fn transform_direction(m: math3d.Mat4, d: math3d.Vec3) -> math3d.Vec3 noallo
 pub fn transform_points(m: math3d.Mat4, points: List[math3d.Vec3]) -> List[math3d.Vec3] {
     let n = list.len(points)
     let mut out: List[math3d.Vec3] = list.with_capacity(n)
-    let mxx: Simd[f32, 4] = simd.splat(m.x.x)
-    let mxy: Simd[f32, 4] = simd.splat(m.x.y)
-    let mxz: Simd[f32, 4] = simd.splat(m.x.z)
-    let myx: Simd[f32, 4] = simd.splat(m.y.x)
-    let myy: Simd[f32, 4] = simd.splat(m.y.y)
-    let myz: Simd[f32, 4] = simd.splat(m.y.z)
-    let mzx: Simd[f32, 4] = simd.splat(m.z.x)
-    let mzy: Simd[f32, 4] = simd.splat(m.z.y)
-    let mzz: Simd[f32, 4] = simd.splat(m.z.z)
-    let mwx: Simd[f32, 4] = simd.splat(m.w.x)
-    let mwy: Simd[f32, 4] = simd.splat(m.w.y)
-    let mwz: Simd[f32, 4] = simd.splat(m.w.z)
+    let mxx: Simd[f32, 4] = simd.splat(simd.extract(m.x, 0))
+    let mxy: Simd[f32, 4] = simd.splat(simd.extract(m.x, 1))
+    let mxz: Simd[f32, 4] = simd.splat(simd.extract(m.x, 2))
+    let myx: Simd[f32, 4] = simd.splat(simd.extract(m.y, 0))
+    let myy: Simd[f32, 4] = simd.splat(simd.extract(m.y, 1))
+    let myz: Simd[f32, 4] = simd.splat(simd.extract(m.y, 2))
+    let mzx: Simd[f32, 4] = simd.splat(simd.extract(m.z, 0))
+    let mzy: Simd[f32, 4] = simd.splat(simd.extract(m.z, 1))
+    let mzz: Simd[f32, 4] = simd.splat(simd.extract(m.z, 2))
+    let mwx: Simd[f32, 4] = simd.splat(simd.extract(m.w, 0))
+    let mwy: Simd[f32, 4] = simd.splat(simd.extract(m.w, 1))
+    let mwz: Simd[f32, 4] = simd.splat(simd.extract(m.w, 2))
     let mut i: u64 = 0
     while i + 4 <= n {
         let p0 = points[i]
@@ -240,15 +205,15 @@ pub fn transform_points(m: math3d.Mat4, points: List[math3d.Vec3]) -> List[math3
 pub fn transform_directions(m: math3d.Mat4, dirs: List[math3d.Vec3]) -> List[math3d.Vec3] {
     let n = list.len(dirs)
     let mut out: List[math3d.Vec3] = list.with_capacity(n)
-    let mxx: Simd[f32, 4] = simd.splat(m.x.x)
-    let mxy: Simd[f32, 4] = simd.splat(m.x.y)
-    let mxz: Simd[f32, 4] = simd.splat(m.x.z)
-    let myx: Simd[f32, 4] = simd.splat(m.y.x)
-    let myy: Simd[f32, 4] = simd.splat(m.y.y)
-    let myz: Simd[f32, 4] = simd.splat(m.y.z)
-    let mzx: Simd[f32, 4] = simd.splat(m.z.x)
-    let mzy: Simd[f32, 4] = simd.splat(m.z.y)
-    let mzz: Simd[f32, 4] = simd.splat(m.z.z)
+    let mxx: Simd[f32, 4] = simd.splat(simd.extract(m.x, 0))
+    let mxy: Simd[f32, 4] = simd.splat(simd.extract(m.x, 1))
+    let mxz: Simd[f32, 4] = simd.splat(simd.extract(m.x, 2))
+    let myx: Simd[f32, 4] = simd.splat(simd.extract(m.y, 0))
+    let myy: Simd[f32, 4] = simd.splat(simd.extract(m.y, 1))
+    let myz: Simd[f32, 4] = simd.splat(simd.extract(m.y, 2))
+    let mzx: Simd[f32, 4] = simd.splat(simd.extract(m.z, 0))
+    let mzy: Simd[f32, 4] = simd.splat(simd.extract(m.z, 1))
+    let mzz: Simd[f32, 4] = simd.splat(simd.extract(m.z, 2))
     let mut i: u64 = 0
     while i + 4 <= n {
         let d0 = dirs[i]
@@ -293,20 +258,20 @@ fn cofactors3(a: math3d.Vec4, b: math3d.Vec4, c: math3d.Vec4) -> math3d.Vec4 noa
 }
 
 pub fn determinant(m: math3d.Mat4) -> f32 noalloc {
-    let c0 = cofactors3(m.y, m.z, m.w)
-    vec4.dot(m.x, c0)
+    let c0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
+    vec4.dot(simd_to_vec4(m.x), c0)
 }
 
 /// Exact cofactor inverse of `m`. Returns `None` if `m` is singular or non-finite.
 pub fn inverse(m: math3d.Mat4) -> Option[math3d.Mat4] {
-    let r0 = cofactors3(m.y, m.z, m.w)
-    let det = vec4.dot(m.x, r0)
+    let r0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
+    let det = vec4.dot(simd_to_vec4(m.x), r0)
     if float.eq(det, 0.0f32) || !std.float.is_finite_f32(det) {
         return None
     }
-    let r1 = vec4.neg(cofactors3(m.x, m.z, m.w))
-    let r2 = cofactors3(m.x, m.y, m.w)
-    let r3 = vec4.neg(cofactors3(m.x, m.y, m.z))
+    let r1 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.z), simd_to_vec4(m.w)))
+    let r2 = cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.w))
+    let r3 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.z)))
     let inv_det = 1.0f32 / det
     if !std.float.is_finite_f32(inv_det) {
         return None
@@ -372,19 +337,24 @@ pub fn perspective_infinite_reversed_z_rh(
 }
 
 pub fn eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
-    vec4.eq(a.x, b.x) && vec4.eq(a.y, b.y) && vec4.eq(a.z, b.z) && vec4.eq(a.w, b.w)
+    simd.bitmask(simd.eq(a.x, b.x) & simd.eq(a.y, b.y) & simd.eq(a.z, b.z) & simd.eq(a.w, b.w)) ==
+        15
 }
 
 pub fn bits_eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
-    vec4.bits_eq(a.x, b.x) && vec4.bits_eq(a.y, b.y) && vec4.bits_eq(a.z, b.z) && vec4.bits_eq(a.w,
-        b.w)
+    simd.bitmask(simd.eq(simd.to_bits(a.x), simd.to_bits(b.x)) & simd.eq(simd.to_bits(a.y),
+        simd.to_bits(b.y)) & simd.eq(simd.to_bits(a.z), simd.to_bits(b.z)) & simd.eq(simd.to_bits(
+        a.w), simd.to_bits(b.w))) == 15
 }
 
 pub fn is_finite(m: math3d.Mat4) -> bool {
-    vec4.is_finite(m.x) && vec4.is_finite(m.y) && vec4.is_finite(m.z) && vec4.is_finite(m.w)
+    simd.bitmask(simd.is_finite(m.x) & simd.is_finite(m.y) & simd.is_finite(m.z) & simd.is_finite(
+        m.w)) == 15
 }
 
 pub fn approx_eq(a: math3d.Mat4, b: math3d.Mat4, tol: f32) -> bool noalloc {
-    vec4.approx_eq(a.x, b.x, tol) && vec4.approx_eq(a.y, b.y, tol) && vec4.approx_eq(a.z, b.z,
-        tol) && vec4.approx_eq(a.w, b.w, tol)
+    let max_diff: Simd[f32, 4] = simd.splat(tol)
+    simd.bitmask(simd.le(simd.abs(simd.sub(a.x, b.x)), max_diff) & simd.le(simd.abs(simd.sub(a.y,
+        b.y)), max_diff) & simd.le(simd.abs(simd.sub(a.z, b.z)), max_diff) & simd.le(simd.abs(
+        simd.sub(a.w, b.w)), max_diff)) == 15
 }

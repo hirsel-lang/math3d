@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.4.4",
     description: Some(
-        "Deterministic f32 3D math, geometric queries, spatial hash grid, SAH BVH, and little-endian GPU buffer packing."),
+        "Deterministic f32 3D math with stored SIMD matrices, geometric queries, spatial indexing, and little-endian GPU buffer packing."),
     charge: ChargeV1,
     sources: [
         ("math3d.hirsel", "math3d"),

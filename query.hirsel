@@ -465,22 +465,22 @@ fn normalize_plane(a: f32, b: f32, c: f32, d: f32) -> math3d.Plane {
 /// Works for both finite (`mat4.perspective_reversed_z_rh`) and infinite
 /// (`mat4.perspective_infinite_reversed_z_rh`) reversed-Z projections.
 pub fn frustum_from_view_proj(vp: math3d.Mat4) -> math3d.Frustum {
-    let r0x = vp.x.x
-    let r0y = vp.y.x
-    let r0z = vp.z.x
-    let r0w = vp.w.x
-    let r1x = vp.x.y
-    let r1y = vp.y.y
-    let r1z = vp.z.y
-    let r1w = vp.w.y
-    let r2x = vp.x.z
-    let r2y = vp.y.z
-    let r2z = vp.z.z
-    let r2w = vp.w.z
-    let r3x = vp.x.w
-    let r3y = vp.y.w
-    let r3z = vp.z.w
-    let r3w = vp.w.w
+    let r0x = simd.extract(vp.x, 0)
+    let r0y = simd.extract(vp.y, 0)
+    let r0z = simd.extract(vp.z, 0)
+    let r0w = simd.extract(vp.w, 0)
+    let r1x = simd.extract(vp.x, 1)
+    let r1y = simd.extract(vp.y, 1)
+    let r1z = simd.extract(vp.z, 1)
+    let r1w = simd.extract(vp.w, 1)
+    let r2x = simd.extract(vp.x, 2)
+    let r2y = simd.extract(vp.y, 2)
+    let r2z = simd.extract(vp.z, 2)
+    let r2w = simd.extract(vp.w, 2)
+    let r3x = simd.extract(vp.x, 3)
+    let r3y = simd.extract(vp.y, 3)
+    let r3z = simd.extract(vp.z, 3)
+    let r3w = simd.extract(vp.w, 3)
     math3d.Frustum(
         left: normalize_plane(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w),
         right: normalize_plane(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w),
