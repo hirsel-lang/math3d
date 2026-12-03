@@ -141,8 +141,8 @@ pub fn bvh_ray_and_box_queries_match_linear_oracle_in_order() -> Result[(), Stri
     }
     let stacked_bvh = bvh.build(stacked)
     let got_stacked = bvh.query_aabb(stacked_bvh, query.aabb_new(vec3.zero(), vec3.one()))
-    if !u32_lists_equal(got_stacked, linear_box_oracle(stacked, query.aabb_new(vec3.zero(),
-        vec3.one()))) {
+    if !u32_lists_equal(got_stacked,
+        linear_box_oracle(stacked, query.aabb_new(vec3.zero(), vec3.one()))) {
         return Error("bvh with identical centroids lost items or broke ordering")
     }
     Ok(())

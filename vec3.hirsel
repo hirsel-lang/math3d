@@ -55,15 +55,15 @@ pub fn abs(a: math3d.Vec3) -> math3d.Vec3 noalloc {
     new(float.abs(a.x), float.abs(a.y), float.abs(a.z))
 }
 
-pub fn min(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 {
+pub fn min(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
     new(std.float.min_f32(a.x, b.x), std.float.min_f32(a.y, b.y), std.float.min_f32(a.z, b.z))
 }
 
-pub fn max(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 {
+pub fn max(a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 noalloc {
     new(std.float.max_f32(a.x, b.x), std.float.max_f32(a.y, b.y), std.float.max_f32(a.z, b.z))
 }
 
-pub fn clamp(v: math3d.Vec3, lo: math3d.Vec3, hi: math3d.Vec3) -> math3d.Vec3 {
+pub fn clamp(v: math3d.Vec3, lo: math3d.Vec3, hi: math3d.Vec3) -> math3d.Vec3 noalloc {
     min(max(v, lo), hi)
 }
 
@@ -104,7 +104,7 @@ pub fn normalize(a: math3d.Vec3) -> math3d.Vec3 noalloc {
     new(a.x / len, a.y / len, a.z / len)
 }
 
-pub fn try_normalize(a: math3d.Vec3) -> Option[math3d.Vec3] {
+pub fn try_normalize(a: math3d.Vec3) -> Option[math3d.Vec3] noalloc {
     let len = length(a)
     if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
         Some(new(a.x / len, a.y / len, a.z / len))
@@ -148,7 +148,7 @@ pub fn bits_eq(a: math3d.Vec3, b: math3d.Vec3) -> bool noalloc {
         float.to_bits32(a.z) == float.to_bits32(b.z)
 }
 
-pub fn is_finite(a: math3d.Vec3) -> bool {
+pub fn is_finite(a: math3d.Vec3) -> bool noalloc {
     std.float.is_finite_f32(a.x) && std.float.is_finite_f32(a.y) && std.float.is_finite_f32(a.z)
 }
 

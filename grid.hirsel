@@ -41,7 +41,7 @@ pub fn len(grid: SpatialGrid) -> u64 noalloc {
     map.len(grid.entries)
 }
 
-pub fn contains(grid: SpatialGrid, id: u32) -> bool {
+pub fn contains(grid: SpatialGrid, id: u32) -> bool noalloc {
     match map.get(grid.entries, id) {
         Some(_) => true,
         None => false,

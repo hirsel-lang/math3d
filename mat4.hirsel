@@ -4,7 +4,7 @@
 /// `transform_direction`, `transform_points`, `transform_directions`) execute on
 /// stored SIMD columns with explicit `simd.mul_add` chains.
 fn vec4_to_simd(v: math3d.Vec4) -> Simd[f32, 4] noalloc {
-    let arr: Inline[f32, 4] =[v.x, v.y, v.z, v.w]
+    let arr: Inline[f32, 4] = [v.x, v.y, v.z, v.w]
     simd.from(arr)
 }
 
@@ -94,15 +94,15 @@ pub fn from_trs(
 }
 
 pub fn transpose(m: math3d.Mat4) -> math3d.Mat4 noalloc {
-    let xy_lo = simd.shuffle(m.x, m.y,[0u8, 4, 1, 5])
-    let zw_lo = simd.shuffle(m.z, m.w,[0u8, 4, 1, 5])
-    let xy_hi = simd.shuffle(m.x, m.y,[2u8, 6, 3, 7])
-    let zw_hi = simd.shuffle(m.z, m.w,[2u8, 6, 3, 7])
+    let xy_lo = simd.shuffle(m.x, m.y, [0u8, 4, 1, 5])
+    let zw_lo = simd.shuffle(m.z, m.w, [0u8, 4, 1, 5])
+    let xy_hi = simd.shuffle(m.x, m.y, [2u8, 6, 3, 7])
+    let zw_hi = simd.shuffle(m.z, m.w, [2u8, 6, 3, 7])
     math3d.Mat4(
-        x: simd.shuffle(xy_lo, zw_lo,[0u8, 1, 4, 5]),
-        y: simd.shuffle(xy_lo, zw_lo,[2u8, 3, 6, 7]),
-        z: simd.shuffle(xy_hi, zw_hi,[0u8, 1, 4, 5]),
-        w: simd.shuffle(xy_hi, zw_hi,[2u8, 3, 6, 7]),
+        x: simd.shuffle(xy_lo, zw_lo, [0u8, 1, 4, 5]),
+        y: simd.shuffle(xy_lo, zw_lo, [2u8, 3, 6, 7]),
+        z: simd.shuffle(xy_hi, zw_hi, [0u8, 1, 4, 5]),
+        w: simd.shuffle(xy_hi, zw_hi, [2u8, 3, 6, 7]),
     )
 }
 
@@ -121,8 +121,8 @@ pub fn mul_vec4(m: math3d.Mat4, v: math3d.Vec4) -> math3d.Vec4 noalloc {
 
 /// Matrix-matrix product with the same right-nested FMA chain as `mul_vec4`.
 pub fn mul(a: math3d.Mat4, b: math3d.Mat4) -> math3d.Mat4 noalloc {
-    math3d.Mat4(x: mul_column(a, b.x), y: mul_column(a, b.y), z: mul_column(a, b.z), w: mul_column(
-        a, b.w))
+    math3d.Mat4(x: mul_column(a, b.x), y: mul_column(a, b.y), z: mul_column(a, b.z),
+        w: mul_column(a, b.w))
 }
 
 fn point_column(m: math3d.Mat4, p: math3d.Vec3) -> Simd[f32, 4] noalloc {
@@ -178,9 +178,9 @@ pub fn transform_points(m: math3d.Mat4, points: List[math3d.Vec3]) -> List[math3
         let p1 = points[i + 1]
         let p2 = points[i + 2]
         let p3 = points[i + 3]
-        let px_arr: Inline[f32, 4] =[p0.x, p1.x, p2.x, p3.x]
-        let py_arr: Inline[f32, 4] =[p0.y, p1.y, p2.y, p3.y]
-        let pz_arr: Inline[f32, 4] =[p0.z, p1.z, p2.z, p3.z]
+        let px_arr: Inline[f32, 4] = [p0.x, p1.x, p2.x, p3.x]
+        let py_arr: Inline[f32, 4] = [p0.y, p1.y, p2.y, p3.y]
+        let pz_arr: Inline[f32, 4] = [p0.z, p1.z, p2.z, p3.z]
         let px: Simd[f32, 4] = simd.from(px_arr)
         let py: Simd[f32, 4] = simd.from(py_arr)
         let pz: Simd[f32, 4] = simd.from(pz_arr)
@@ -220,9 +220,9 @@ pub fn transform_directions(m: math3d.Mat4, dirs: List[math3d.Vec3]) -> List[mat
         let d1 = dirs[i + 1]
         let d2 = dirs[i + 2]
         let d3 = dirs[i + 3]
-        let dx_arr: Inline[f32, 4] =[d0.x, d1.x, d2.x, d3.x]
-        let dy_arr: Inline[f32, 4] =[d0.y, d1.y, d2.y, d3.y]
-        let dz_arr: Inline[f32, 4] =[d0.z, d1.z, d2.z, d3.z]
+        let dx_arr: Inline[f32, 4] = [d0.x, d1.x, d2.x, d3.x]
+        let dy_arr: Inline[f32, 4] = [d0.y, d1.y, d2.y, d3.y]
+        let dz_arr: Inline[f32, 4] = [d0.z, d1.z, d2.z, d3.z]
         let dx: Simd[f32, 4] = simd.from(dx_arr)
         let dy: Simd[f32, 4] = simd.from(dy_arr)
         let dz: Simd[f32, 4] = simd.from(dz_arr)
@@ -263,7 +263,7 @@ pub fn determinant(m: math3d.Mat4) -> f32 noalloc {
 }
 
 /// Exact cofactor inverse of `m`. Returns `None` if `m` is singular or non-finite.
-pub fn inverse(m: math3d.Mat4) -> Option[math3d.Mat4] {
+pub fn inverse(m: math3d.Mat4) -> Option[math3d.Mat4] noalloc {
     let r0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
     let det = vec4.dot(simd_to_vec4(m.x), r0)
     if float.eq(det, 0.0f32) || !std.float.is_finite_f32(det) {
@@ -305,7 +305,7 @@ pub fn perspective_reversed_z_rh(
     aspect: f32,
     z_near: f32,
     z_far: f32,
-) -> math3d.Mat4 {
+) -> math3d.Mat4 noalloc {
     let (s, c) = std.float.sin_cos_f32(fov_y_radians * 0.5f32)
     let h = c / s
     let w = h / aspect
@@ -324,7 +324,7 @@ pub fn perspective_infinite_reversed_z_rh(
     fov_y_radians: f32,
     aspect: f32,
     z_near: f32,
-) -> math3d.Mat4 {
+) -> math3d.Mat4 noalloc {
     let (s, c) = std.float.sin_cos_f32(fov_y_radians * 0.5f32)
     let h = c / s
     let w = h / aspect
@@ -343,18 +343,18 @@ pub fn eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
 
 pub fn bits_eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
     simd.bitmask(simd.eq(simd.to_bits(a.x), simd.to_bits(b.x)) & simd.eq(simd.to_bits(a.y),
-        simd.to_bits(b.y)) & simd.eq(simd.to_bits(a.z), simd.to_bits(b.z)) & simd.eq(simd.to_bits(
-        a.w), simd.to_bits(b.w))) == 15
+        simd.to_bits(b.y)) & simd.eq(simd.to_bits(a.z), simd.to_bits(b.z)) & simd.eq(
+        simd.to_bits(a.w), simd.to_bits(b.w))) == 15
 }
 
-pub fn is_finite(m: math3d.Mat4) -> bool {
-    simd.bitmask(simd.is_finite(m.x) & simd.is_finite(m.y) & simd.is_finite(m.z) & simd.is_finite(
-        m.w)) == 15
+pub fn is_finite(m: math3d.Mat4) -> bool noalloc {
+    simd.bitmask(
+        simd.is_finite(m.x) & simd.is_finite(m.y) & simd.is_finite(m.z) & simd.is_finite(m.w)) == 15
 }
 
 pub fn approx_eq(a: math3d.Mat4, b: math3d.Mat4, tol: f32) -> bool noalloc {
     let max_diff: Simd[f32, 4] = simd.splat(tol)
-    simd.bitmask(simd.le(simd.abs(simd.sub(a.x, b.x)), max_diff) & simd.le(simd.abs(simd.sub(a.y,
-        b.y)), max_diff) & simd.le(simd.abs(simd.sub(a.z, b.z)), max_diff) & simd.le(simd.abs(
-        simd.sub(a.w, b.w)), max_diff)) == 15
+    simd.bitmask(simd.le(simd.abs(simd.sub(a.x, b.x)), max_diff) & simd.le(
+        simd.abs(simd.sub(a.y, b.y)), max_diff) & simd.le(simd.abs(simd.sub(a.z, b.z)), max_diff) &
+        simd.le(simd.abs(simd.sub(a.w, b.w)), max_diff)) == 15
 }

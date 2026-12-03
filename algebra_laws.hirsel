@@ -285,9 +285,179 @@ pub fn pack_writes_little_endian_column_major_gpu_bytes() -> Result[(), String] 
         return Error("put_vertex_pos_norm_uv did not emit 32 bytes")
     }
     if !vec3.bits_eq(pack.read_vec3(vb, 0), vec3.new(1.0f32, 2.0f32, 3.0f32)) || !vec3.bits_eq(
-        pack.read_vec3(vb, 12), vec3.new(0.0f32, 1.0f32, 0.0f32)) || !vec2.bits_eq(pack.read_vec2(
-        vb, 24), vec2.new(0.25f32, 0.75f32)) {
+        pack.read_vec3(vb, 12), vec3.new(0.0f32, 1.0f32, 0.0f32)) || !vec2.bits_eq(
+        pack.read_vec2(vb, 24), vec2.new(0.25f32, 0.75f32)) {
         return Error("packed vertex fields did not match")
+    }
+    Ok(())
+}
+
+fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noalloc {
+    // vec2
+    let v2_lo = vec2.min(vec2.new(3.0f32, -1.0f32), vec2.new(1.0f32, 2.0f32))
+    let v2_hi = vec2.max(vec2.new(3.0f32, -1.0f32), vec2.new(1.0f32, 2.0f32))
+    let v2_cl = vec2.clamp(vec2.new(5.0f32, -5.0f32), v2_lo, v2_hi)
+    if !vec2.eq(v2_lo, vec2.new(1.0f32, -1.0f32)) || !vec2.eq(v2_hi, vec2.new(3.0f32, 2.0f32)) ||
+        !vec2.eq(v2_cl, vec2.new(3.0f32, -1.0f32)) || !vec2.is_finite(v2_cl) {
+        return 1u32
+    }
+    let Some(v2_n) = vec2.try_normalize(vec2.new(3.0f32, 4.0f32)) else {
+        return 2u32
+    }
+    if !vec2.approx_eq(v2_n, vec2.new(0.6f32, 0.8f32), 1.0e-6f32) {
+        return 3u32
+    }
+    // vec3
+    let v3_lo = vec3.min(vec3.new(3.0f32, -1.0f32, 4.0f32), vec3.new(1.0f32, 2.0f32, -2.0f32))
+    let v3_hi = vec3.max(vec3.new(3.0f32, -1.0f32, 4.0f32), vec3.new(1.0f32, 2.0f32, -2.0f32))
+    let v3_cl = vec3.clamp(vec3.new(5.0f32, -5.0f32, 0.0f32), v3_lo, v3_hi)
+    if !vec3.eq(v3_lo, vec3.new(1.0f32, -1.0f32, -2.0f32)) || !vec3.eq(v3_hi,
+        vec3.new(3.0f32, 2.0f32, 4.0f32)) || !vec3.eq(v3_cl, vec3.new(3.0f32, -1.0f32, 0.0f32)) ||
+        !vec3.is_finite(v3_cl) {
+        return 4u32
+    }
+    let Some(v3_n) = vec3.try_normalize(vec3.new(0.0f32, 3.0f32, 4.0f32)) else {
+        return 5u32
+    }
+    if !vec3.approx_eq(v3_n, vec3.new(0.0f32, 0.6f32, 0.8f32), 1.0e-6f32) {
+        return 6u32
+    }
+    // vec4
+    let v4_lo = vec4.min(
+        vec4.new(3.0f32, -1.0f32, 4.0f32, 0.5f32),
+        vec4.new(1.0f32, 2.0f32, -2.0f32, 1.5f32),
+    )
+    let v4_hi = vec4.max(
+        vec4.new(3.0f32, -1.0f32, 4.0f32, 0.5f32),
+        vec4.new(1.0f32, 2.0f32, -2.0f32, 1.5f32),
+    )
+    let v4_cl = vec4.clamp(vec4.new(5.0f32, -5.0f32, 0.0f32, 9.0f32), v4_lo, v4_hi)
+    if !vec4.eq(v4_lo, vec4.new(1.0f32, -1.0f32, -2.0f32, 0.5f32)) || !vec4.eq(v4_hi,
+        vec4.new(3.0f32, 2.0f32, 4.0f32, 1.5f32)) || !vec4.eq(v4_cl,
+        vec4.new(3.0f32, -1.0f32, 0.0f32, 1.5f32)) || !vec4.is_finite(v4_cl) {
+        return 7u32
+    }
+    let Some(v4_n) = vec4.try_normalize(vec4.new(0.0f32, 0.0f32, 3.0f32, 4.0f32)) else {
+        return 8u32
+    }
+    if !vec4.approx_eq(v4_n, vec4.new(0.0f32, 0.0f32, 0.6f32, 0.8f32), 1.0e-6f32) {
+        return 9u32
+    }
+    // quat
+    let Some(q_try) = quat.try_from_axis_angle(vec3.unit_z(), FRAC_PI_2) else {
+        return 10u32
+    }
+    let q_aa = quat.from_axis_angle(vec3.unit_z(), FRAC_PI_2)
+    let q_rx = quat.from_rotation_x(FRAC_PI_4)
+    let q_ry = quat.from_rotation_y(FRAC_PI_4)
+    let q_rz = quat.from_rotation_z(FRAC_PI_2)
+    if !quat.bits_eq(q_try, q_aa) || !quat.approx_eq(q_aa, q_rz, 1.0e-6f32) || !quat.is_finite(
+        q_rx) || !quat.is_finite(q_ry) {
+        return 11u32
+    }
+    let (axis, angle) = quat.to_axis_angle(q_rz)
+    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32) || float.gt(float.abs(angle - FRAC_PI_2),
+        1.0e-6f32) {
+        return 12u32
+    }
+    let Some(q_norm) = quat.try_normalize(quat.new(0.0f32, 0.0f32, 0.0f32, 2.0f32)) else {
+        return 13u32
+    }
+    let Some(q_inv) = quat.inverse(q_rz) else {
+        return 14u32
+    }
+    let q_mid = quat.slerp(q_norm, q_rz, 0.5f32)
+    if !quat.approx_eq(quat.mul(q_rz, q_inv), quat.identity(), 1.0e-6f32) || !quat.approx_eq(q_mid,
+        quat.from_rotation_z(FRAC_PI_4), 1.0e-6f32) {
+        return 15u32
+    }
+    // mat4
+    let m = mat4.from_trs(vec3.new(1.0f32, 2.0f32, 3.0f32), q_rz, vec3.new(2.0f32, 2.0f32, 2.0f32))
+    let Some(m_inv) = mat4.inverse(m) else {
+        return 16u32
+    }
+    let proj = mat4.perspective_reversed_z_rh(FRAC_PI_2, 1.5f32, 0.5f32, 100.0f32)
+    let proj_inf = mat4.perspective_infinite_reversed_z_rh(FRAC_PI_2, 1.5f32, 0.5f32)
+    if !mat4.approx_eq(mat4.mul(m, m_inv), mat4.identity(), 1.0e-5f32) || !mat4.is_finite(proj) ||
+        !mat4.is_finite(proj_inf) {
+        return 17u32
+    }
+    // query
+    let box_a = query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32),
+        vec3.new(1.0f32, 1.0f32, 1.0f32))
+    let box_b = query.aabb_from_center_half_extents(
+        vec3.new(2.0f32, 0.0f32, 0.0f32),
+        vec3.splat(1.0f32),
+    )
+    let box_u = query.aabb_union(box_a, box_b)
+    let box_e = query.aabb_expand_point(box_u, vec3.new(-2.0f32, 4.0f32, 0.0f32))
+    let Some(box_p) = query.aabb_from_points(points) else {
+        return 18u32
+    }
+    if !query.aabb_eq(box_u,
+        query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 1.0f32, 1.0f32))) ||
+        !query.aabb_eq(box_e,
+        query.aabb_new(vec3.new(-2.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 4.0f32, 1.0f32))) ||
+        !query.aabb_eq(box_p, box_a) {
+        return 19u32
+    }
+    let seg_c = query.point_segment_closest(
+        vec3.new(0.5f32, 2.0f32, 0.0f32),
+        vec3.zero(),
+        vec3.unit_x(),
+    )
+    let box_c = query.point_aabb_closest(vec3.new(5.0f32, 0.0f32, 0.0f32), box_a)
+    if !vec3.eq(seg_c, vec3.new(0.5f32, 0.0f32, 0.0f32)) || !vec3.eq(box_c, vec3.unit_x()) {
+        return 20u32
+    }
+    let cap = query.capsule_new(vec3.new(0.0f32, 0.0f32, 0.0f32), vec3.new(0.0f32, 1.0f32, 0.0f32),
+        0.5f32)
+    let Some(hit_t) = query.ray_capsule(
+        query.ray_new(vec3.new(0.0f32, 0.5f32, 3.0f32), vec3.new(0.0f32, 0.0f32, -1.0f32)),
+        cap,
+        0.0f32,
+        10.0f32,
+    ) else {
+        return 21u32
+    }
+    if float.gt(float.abs(hit_t - 2.5f32), 1.0e-5f32) || !float.eq(
+        query.capsule_aabb_distance_squared(cap, box_a), 0.0f32) || !query.capsule_aabb(cap,
+        box_a) {
+        return 22u32
+    }
+    let Some(contact) = query.capsule_aabb_contact(cap, box_a) else {
+        return 23u32
+    }
+    if !float.eq(contact.depth, 0.5f32) {
+        return 24u32
+    }
+    let cam_view = mat4.look_at_rh(vec3.new(0.0f32, 0.0f32, 5.0f32), vec3.zero(), vec3.unit_y())
+    let frustum = query.frustum_from_view_proj(mat4.mul(proj, cam_view))
+    if !query.frustum_contains_point(frustum, vec3.zero()) {
+        return 25u32
+    }
+    // grid
+    if !grid.contains(sg, 7u32) || grid.contains(sg, 99u32) {
+        return 26u32
+    }
+    0u32
+}
+
+/// bug: Pure value-type math or query functions omitted `noalloc`, causing LANG-8 refusals in `noalloc` callers.
+/// oracle: Every pure value-type math, query, and read-only grid helper compiles and matches hand-derived results inside a `noalloc` caller.
+@test
+pub fn pure_value_math_and_queries_are_noalloc() -> Result[(), String] {
+    let mut pts: List[Vec3] = list.with_capacity(2)
+    list.push(mut pts, vec3.new(-1.0f32, -1.0f32, -1.0f32))
+    list.push(mut pts, vec3.new(1.0f32, 1.0f32, 1.0f32))
+    let mut sg = match grid.new(2.0f32) {
+        Ok(v) => v,
+        Error(e) => return Error(e),
+    }
+    grid.insert(mut sg, 7u32, query.aabb_new(vec3.zero(), vec3.one()))
+    let code = check_pure_math_noalloc(pts, sg)
+    if code != 0u32 {
+        return Error("noalloc pure math check failed at step \(code)")
     }
     Ok(())
 }

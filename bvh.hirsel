@@ -163,8 +163,8 @@ fn split_node(mut nodes: List[BvhNode], mut items: List[math3d.BvhItem], node_id
             }
             let lo = axis_value(cbounds.min, axis)
             let scale = 12.0f32 / extent
-            let mut bin_counts: Inline[u32, 12] =[0u32; 12]
-            let mut bin_boxes: Inline[math3d.Aabb, 12] =[empty_aabb(); 12]
+            let mut bin_counts: Inline[u32, 12] = [0u32; 12]
+            let mut bin_boxes: Inline[math3d.Aabb, 12] = [empty_aabb(); 12]
             let mut i: u64 = 0
             while i < count {
                 let item = items[start + i]
@@ -178,8 +178,8 @@ fn split_node(mut nodes: List[BvhNode], mut items: List[math3d.BvhItem], node_id
                 bin_counts[bi] = bin_counts[bi] + 1
                 i += 1
             }
-            let mut left_area: Inline[f32, 11] =[0.0f32; 11]
-            let mut left_count: Inline[u32, 11] =[0u32; 11]
+            let mut left_area: Inline[f32, 11] = [0.0f32; 11]
+            let mut left_count: Inline[u32, 11] = [0u32; 11]
             let mut acc_box = empty_aabb()
             let mut acc_n: u32 = 0
             for b in 0u64 .. 11 {
@@ -328,8 +328,8 @@ fn node_ray_slab_simd(
     t_min: f32,
     t_max: f32,
 ) -> Option[f32] noalloc {
-    let min_arr: Inline[f32, 4] =[box.min.x, box.min.y, box.min.z, t_min]
-    let max_arr: Inline[f32, 4] =[box.max.x, box.max.y, box.max.z, t_max]
+    let min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, t_min]
+    let max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, t_max]
     let v_min: Simd[f32, 4] = simd.from(min_arr)
     let v_max: Simd[f32, 4] = simd.from(max_arr)
     let t0 = simd.div(simd.sub(v_min, v_orig), safe_dir)
@@ -357,8 +357,8 @@ fn node_box_overlaps_simd(
     q_min: Simd[f32, 4],
     q_max: Simd[f32, 4],
 ) -> bool noalloc {
-    let b_min_arr: Inline[f32, 4] =[box.min.x, box.min.y, box.min.z, 0.0f32]
-    let b_max_arr: Inline[f32, 4] =[box.max.x, box.max.y, box.max.z, 0.0f32]
+    let b_min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, 0.0f32]
+    let b_max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, 0.0f32]
     let b_min: Simd[f32, 4] = simd.from(b_min_arr)
     let b_max: Simd[f32, 4] = simd.from(b_max_arr)
     let ok = simd.le(b_min, q_max) & simd.le(q_min, b_max)
@@ -378,8 +378,8 @@ pub fn query_ray_closest(
     if list.len(bvh.nodes) == 0 || !float.le(t_min, t_max) {
         return None
     }
-    let orig_arr: Inline[f32, 4] =[ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
-    let dir_arr: Inline[f32, 4] =[ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
+    let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
+    let dir_arr: Inline[f32, 4] = [ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
     let v_orig: Simd[f32, 4] = simd.from(orig_arr)
     let v_dir: Simd[f32, 4] = simd.from(dir_arr)
     if simd.any(simd.is_nan(v_orig) | simd.is_nan(v_dir)) {
@@ -478,8 +478,8 @@ pub fn query_ray_all(
     if list.len(bvh.nodes) == 0 || !float.le(t_min, t_max) {
         return hits
     }
-    let orig_arr: Inline[f32, 4] =[ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
-    let dir_arr: Inline[f32, 4] =[ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
+    let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
+    let dir_arr: Inline[f32, 4] = [ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
     let v_orig: Simd[f32, 4] = simd.from(orig_arr)
     let v_dir: Simd[f32, 4] = simd.from(dir_arr)
     if simd.any(simd.is_nan(v_orig) | simd.is_nan(v_dir)) {
@@ -560,8 +560,8 @@ pub fn query_aabb(bvh: Bvh, box: math3d.Aabb) -> List[u32] {
     if list.len(bvh.nodes) == 0 {
         return out
     }
-    let q_min_arr: Inline[f32, 4] =[box.min.x, box.min.y, box.min.z, 0.0f32]
-    let q_max_arr: Inline[f32, 4] =[box.max.x, box.max.y, box.max.z, 0.0f32]
+    let q_min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, 0.0f32]
+    let q_max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, 0.0f32]
     let q_min: Simd[f32, 4] = simd.from(q_min_arr)
     let q_max: Simd[f32, 4] = simd.from(q_max_arr)
     if simd.any(simd.is_nan(q_min) | simd.is_nan(q_max)) {

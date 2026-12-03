@@ -6,7 +6,7 @@ fn aabb_ordered(lo: math3d.Vec3, hi: math3d.Vec3) -> bool noalloc {
 }
 
 /// Constructs an AABB after checking `min <= max` on all axes.
-pub fn aabb_new(min: math3d.Vec3, max: math3d.Vec3) -> math3d.Aabb {
+pub fn aabb_new(min: math3d.Vec3, max: math3d.Vec3) -> math3d.Aabb noalloc {
     if !aabb_ordered(min, max) {
         fail("invalid Aabb bounds")
     }
@@ -16,11 +16,11 @@ pub fn aabb_new(min: math3d.Vec3, max: math3d.Vec3) -> math3d.Aabb {
 pub fn aabb_from_center_half_extents(
     center: math3d.Vec3,
     half_extents: math3d.Vec3,
-) -> math3d.Aabb {
+) -> math3d.Aabb noalloc {
     aabb_new(vec3.sub(center, half_extents), vec3.add(center, half_extents))
 }
 
-pub fn aabb_from_points(points: List[math3d.Vec3]) -> Option[math3d.Aabb] {
+pub fn aabb_from_points(points: List[math3d.Vec3]) -> Option[math3d.Aabb] noalloc {
     let n = list.len(points)
     if n == 0 {
         return None
@@ -60,11 +60,11 @@ pub fn aabb_surface_area(b: math3d.Aabb) -> f32 noalloc {
     2.0f32 * half_area
 }
 
-pub fn aabb_union(a: math3d.Aabb, b: math3d.Aabb) -> math3d.Aabb {
+pub fn aabb_union(a: math3d.Aabb, b: math3d.Aabb) -> math3d.Aabb noalloc {
     math3d.Aabb(min: vec3.min(a.min, b.min), max: vec3.max(a.max, b.max))
 }
 
-pub fn aabb_expand_point(b: math3d.Aabb, p: math3d.Vec3) -> math3d.Aabb {
+pub fn aabb_expand_point(b: math3d.Aabb, p: math3d.Vec3) -> math3d.Aabb noalloc {
     math3d.Aabb(min: vec3.min(b.min, p), max: vec3.max(b.max, p))
 }
 
@@ -75,10 +75,10 @@ pub fn aabb_contains_point(b: math3d.Aabb, p: math3d.Vec3) -> bool noalloc {
 /// Closed AABB overlap test evaluated in `Simd[f32, 4]`.
 /// Returns `false` if any coordinate is NaN.
 pub fn aabb_overlaps(a: math3d.Aabb, b: math3d.Aabb) -> bool noalloc {
-    let a_min_arr: Inline[f32, 4] =[a.min.x, a.min.y, a.min.z, 0.0f32]
-    let a_max_arr: Inline[f32, 4] =[a.max.x, a.max.y, a.max.z, 0.0f32]
-    let b_min_arr: Inline[f32, 4] =[b.min.x, b.min.y, b.min.z, 0.0f32]
-    let b_max_arr: Inline[f32, 4] =[b.max.x, b.max.y, b.max.z, 0.0f32]
+    let a_min_arr: Inline[f32, 4] = [a.min.x, a.min.y, a.min.z, 0.0f32]
+    let a_max_arr: Inline[f32, 4] = [a.max.x, a.max.y, a.max.z, 0.0f32]
+    let b_min_arr: Inline[f32, 4] = [b.min.x, b.min.y, b.min.z, 0.0f32]
+    let b_max_arr: Inline[f32, 4] = [b.max.x, b.max.y, b.max.z, 0.0f32]
     let a_min: Simd[f32, 4] = simd.from(a_min_arr)
     let a_max: Simd[f32, 4] = simd.from(a_max_arr)
     let b_min: Simd[f32, 4] = simd.from(b_min_arr)
@@ -108,7 +108,7 @@ pub fn ray_at(ray: math3d.Ray, t: f32) -> math3d.Vec3 noalloc {
     )
 }
 
-pub fn capsule_new(a: math3d.Vec3, b: math3d.Vec3, radius: f32) -> math3d.Capsule {
+pub fn capsule_new(a: math3d.Vec3, b: math3d.Vec3, radius: f32) -> math3d.Capsule noalloc {
     if !float.ge(radius, 0.0f32) || !std.float.is_finite_f32(radius) {
         fail("invalid Capsule radius")
     }
@@ -128,10 +128,10 @@ pub fn ray_aabb(
     if !float.le(t_min, t_max) {
         return None
     }
-    let min_arr: Inline[f32, 4] =[box.min.x, box.min.y, box.min.z, t_min]
-    let max_arr: Inline[f32, 4] =[box.max.x, box.max.y, box.max.z, t_max]
-    let orig_arr: Inline[f32, 4] =[ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
-    let dir_arr: Inline[f32, 4] =[ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
+    let min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, t_min]
+    let max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, t_max]
+    let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
+    let dir_arr: Inline[f32, 4] = [ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
     let v_min: Simd[f32, 4] = simd.from(min_arr)
     let v_max: Simd[f32, 4] = simd.from(max_arr)
     let v_orig: Simd[f32, 4] = simd.from(orig_arr)
@@ -165,7 +165,8 @@ pub fn ray_aabb(
 }
 
 /// Closest point on segment `[a, b]` to point `p`.
-pub fn point_segment_closest(p: math3d.Vec3, a: math3d.Vec3, b: math3d.Vec3) -> math3d.Vec3 {
+pub fn point_segment_closest(p: math3d.Vec3, a: math3d.Vec3, b: math3d.Vec3) ->
+    math3d.Vec3 noalloc {
     let ab = vec3.sub(b, a)
     let denom = vec3.length_squared(ab)
     if !float.gt(denom, 0.0f32) {
@@ -180,7 +181,7 @@ pub fn point_segment_closest(p: math3d.Vec3, a: math3d.Vec3, b: math3d.Vec3) -> 
 }
 
 /// Closest point on AABB `box` to point `p`.
-pub fn point_aabb_closest(p: math3d.Vec3, box: math3d.Aabb) -> math3d.Vec3 {
+pub fn point_aabb_closest(p: math3d.Vec3, box: math3d.Aabb) -> math3d.Vec3 noalloc {
     vec3.clamp(p, box.min, box.max)
 }
 
@@ -234,7 +235,7 @@ pub fn ray_capsule(
     capsule: math3d.Capsule,
     t_min: f32,
     t_max: f32,
-) -> Option[f32] {
+) -> Option[f32] noalloc {
     if !float.le(t_min, t_max) || !float.ge(capsule.radius, 0.0f32) {
         return None
     }
@@ -303,9 +304,9 @@ fn eval_segment(a: math3d.Vec3, d: math3d.Vec3, t: f32) -> math3d.Vec3 noalloc {
     )
 }
 
-fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 {
+fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 noalloc {
     let d = vec3.sub(b, a)
-    let mut knots: Inline[f32, 8] =[0.0f32; 8]
+    let mut knots: Inline[f32, 8] = [0.0f32; 8]
     knots[0] = 0.0f32
     knots[1] = 1.0f32
     let mut count: u64 = 2
@@ -404,14 +405,14 @@ fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 
 /// Exact squared distance between capsule segment `[a, b]` and AABB `box`,
 /// computed by closed-form piecewise-quadratic minimization across the up to 6
 /// axis-slab breakpoints.
-pub fn capsule_aabb_distance_squared(capsule: math3d.Capsule, box: math3d.Aabb) -> f32 {
+pub fn capsule_aabb_distance_squared(capsule: math3d.Capsule, box: math3d.Aabb) -> f32 noalloc {
     let t = segment_aabb_best_t(capsule.a, capsule.b, box)
     let p = eval_segment(capsule.a, vec3.sub(capsule.b, capsule.a), t)
     vec3.distance_squared(p, point_aabb_closest(p, box))
 }
 
 /// Returns `true` when `capsule` intersects or touches `box`.
-pub fn capsule_aabb(capsule: math3d.Capsule, box: math3d.Aabb) -> bool {
+pub fn capsule_aabb(capsule: math3d.Capsule, box: math3d.Aabb) -> bool noalloc {
     if !float.ge(capsule.radius, 0.0f32) || !aabb_ordered(box.min, box.max) {
         return false
     }
@@ -423,7 +424,7 @@ pub fn capsule_aabb(capsule: math3d.Capsule, box: math3d.Aabb) -> bool {
 pub fn capsule_aabb_contact(
     capsule: math3d.Capsule,
     box: math3d.Aabb,
-) -> Option[math3d.CapsuleAabbHit] {
+) -> Option[math3d.CapsuleAabbHit] noalloc {
     if !float.ge(capsule.radius, 0.0f32) || !aabb_ordered(box.min, box.max) {
         return None
     }
@@ -449,7 +450,7 @@ pub fn capsule_aabb_contact(
     ))
 }
 
-fn normalize_plane(a: f32, b: f32, c: f32, d: f32) -> math3d.Plane {
+fn normalize_plane(a: f32, b: f32, c: f32, d: f32) -> math3d.Plane noalloc {
     let n = vec3.new(a, b, c)
     let len = vec3.length(n)
     if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
@@ -464,7 +465,7 @@ fn normalize_plane(a: f32, b: f32, c: f32, d: f32) -> math3d.Plane {
 ///
 /// Works for both finite (`mat4.perspective_reversed_z_rh`) and infinite
 /// (`mat4.perspective_infinite_reversed_z_rh`) reversed-Z projections.
-pub fn frustum_from_view_proj(vp: math3d.Mat4) -> math3d.Frustum {
+pub fn frustum_from_view_proj(vp: math3d.Mat4) -> math3d.Frustum noalloc {
     let r0x = simd.extract(vp.x, 0)
     let r0y = simd.extract(vp.y, 0)
     let r0z = simd.extract(vp.z, 0)
@@ -520,10 +521,12 @@ fn plane_intersects_aabb(plane: math3d.Plane, box: math3d.Aabb) -> bool noalloc 
 
 /// Returns `true` if `p` is inside or on the boundary of `frustum`.
 pub fn frustum_contains_point(frustum: math3d.Frustum, p: math3d.Vec3) -> bool noalloc {
-    float.ge(plane_signed_distance(frustum.left, p), 0.0f32) && float.ge(plane_signed_distance(
-        frustum.right, p), 0.0f32) && float.ge(plane_signed_distance(frustum.bottom, p), 0.0f32) &&
-        float.ge(plane_signed_distance(frustum.top, p), 0.0f32) && float.ge(plane_signed_distance(
-        frustum.near, p), 0.0f32) && float.ge(plane_signed_distance(frustum.far, p), 0.0f32)
+    float.ge(plane_signed_distance(frustum.left, p), 0.0f32) && float.ge(
+        plane_signed_distance(frustum.right, p), 0.0f32) && float.ge(
+        plane_signed_distance(frustum.bottom, p), 0.0f32) && float.ge(
+        plane_signed_distance(frustum.top, p), 0.0f32) && float.ge(
+        plane_signed_distance(frustum.near, p), 0.0f32) && float.ge(
+        plane_signed_distance(frustum.far, p), 0.0f32)
 }
 
 /// Conservative frustum-AABB culling test using the positive-vertex check per plane.
