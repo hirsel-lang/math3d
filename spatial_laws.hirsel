@@ -5,11 +5,7 @@ fn s_rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
 }
 
 fn s_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
-    vec3.new(
-        s_rand_f32(mut rng, lo, hi),
-        s_rand_f32(mut rng, lo, hi),
-        s_rand_f32(mut rng, lo, hi),
-    )
+    vec3.new(s_rand_f32(mut rng, lo, hi), s_rand_f32(mut rng, lo, hi), s_rand_f32(mut rng, lo, hi))
 }
 
 fn s_rand_aabb(mut rng: std.rand.Pcg, extent: f32, max_half: f32) -> Aabb {
@@ -36,18 +32,21 @@ fn linear_ray_all_oracle(items: List[BvhItem], ray: Ray, t_min: f32, t_max: f32)
             list.push(mut out, RayHit(t: hit.t_min, id: item.id))
         }
     }
-    std.list.sort(mut out, fn(a: RayHit, b: RayHit) -> Order {
-        match float.total_order(a.t, b.t) {
-            Equal => if a.id < b.id {
-                Less
-            } else if a.id > b.id {
-                Greater
-            } else {
-                Equal
-            },
-            other => other,
-        }
-    })
+    std.list.sort(
+        mut out,
+        fn(a: RayHit, b: RayHit) -> Order {
+            match float.total_order(a.t, b.t) {
+                Equal => if a.id < b.id {
+                    Less
+                } else if a.id > b.id {
+                    Greater
+                } else {
+                    Equal
+                },
+                other => other,
+            }
+        },
+    )
     out
 }
 
@@ -134,15 +133,14 @@ pub fn bvh_ray_and_box_queries_match_linear_oracle_in_order() -> Result[(), Stri
     let mut stacked: List[BvhItem] = list.new()
     for i in 0u64 .. 16 {
         let id: u32 = int.narrow(100 - i)
-        list.push(
-            mut stacked,
-            BvhItem(id: id, bounds: query.aabb_new(vec3.zero(), vec3.one())),
-        )
+        list.push(mut stacked, BvhItem(id: id, bounds: query.aabb_new(vec3.zero(), vec3.one())))
     }
     let stacked_bvh = bvh.build(stacked)
     let got_stacked = bvh.query_aabb(stacked_bvh, query.aabb_new(vec3.zero(), vec3.one()))
-    if !u32_lists_equal(got_stacked,
-        linear_box_oracle(stacked, query.aabb_new(vec3.zero(), vec3.one()))) {
+    if !u32_lists_equal(
+        got_stacked,
+        linear_box_oracle(stacked, query.aabb_new(vec3.zero(), vec3.one())),
+    ) {
         return Error("bvh with identical centroids lost items or broke ordering")
     }
     Ok(())

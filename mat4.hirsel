@@ -121,8 +121,12 @@ pub fn mul_vec4(m: math3d.Mat4, v: math3d.Vec4) -> math3d.Vec4 noalloc {
 
 /// Matrix-matrix product with the same right-nested FMA chain as `mul_vec4`.
 pub fn mul(a: math3d.Mat4, b: math3d.Mat4) -> math3d.Mat4 noalloc {
-    math3d.Mat4(x: mul_column(a, b.x), y: mul_column(a, b.y), z: mul_column(a, b.z),
-        w: mul_column(a, b.w))
+    math3d.Mat4(
+        x: mul_column(a, b.x),
+        y: mul_column(a, b.y),
+        z: mul_column(a, b.z),
+        w: mul_column(a, b.w),
+    )
 }
 
 fn point_column(m: math3d.Mat4, p: math3d.Vec3) -> Simd[f32, 4] noalloc {
@@ -337,24 +341,34 @@ pub fn perspective_infinite_reversed_z_rh(
 }
 
 pub fn eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
-    simd.bitmask(simd.eq(a.x, b.x) & simd.eq(a.y, b.y) & simd.eq(a.z, b.z) & simd.eq(a.w, b.w)) ==
-        15
+    simd.bitmask(simd.eq(a.x, b.x) & simd.eq(a.y, b.y) & simd.eq(a.z, b.z) & simd.eq(a.w, b.w))
+        == 15
 }
 
 pub fn bits_eq(a: math3d.Mat4, b: math3d.Mat4) -> bool noalloc {
-    simd.bitmask(simd.eq(simd.to_bits(a.x), simd.to_bits(b.x)) & simd.eq(simd.to_bits(a.y),
-        simd.to_bits(b.y)) & simd.eq(simd.to_bits(a.z), simd.to_bits(b.z)) & simd.eq(
-        simd.to_bits(a.w), simd.to_bits(b.w))) == 15
+    simd.bitmask(
+        simd.eq(simd.to_bits(a.x), simd.to_bits(b.x))
+            & simd.eq(simd.to_bits(a.y), simd.to_bits(b.y))
+            & simd.eq(simd.to_bits(a.z), simd.to_bits(b.z))
+            & simd.eq(simd.to_bits(a.w), simd.to_bits(b.w)),
+    )
+        == 15
 }
 
 pub fn is_finite(m: math3d.Mat4) -> bool noalloc {
     simd.bitmask(
-        simd.is_finite(m.x) & simd.is_finite(m.y) & simd.is_finite(m.z) & simd.is_finite(m.w)) == 15
+        simd.is_finite(m.x) & simd.is_finite(m.y) & simd.is_finite(m.z) & simd.is_finite(m.w),
+    )
+        == 15
 }
 
 pub fn approx_eq(a: math3d.Mat4, b: math3d.Mat4, tol: f32) -> bool noalloc {
     let max_diff: Simd[f32, 4] = simd.splat(tol)
-    simd.bitmask(simd.le(simd.abs(simd.sub(a.x, b.x)), max_diff) & simd.le(
-        simd.abs(simd.sub(a.y, b.y)), max_diff) & simd.le(simd.abs(simd.sub(a.z, b.z)), max_diff) &
-        simd.le(simd.abs(simd.sub(a.w, b.w)), max_diff)) == 15
+    simd.bitmask(
+        simd.le(simd.abs(simd.sub(a.x, b.x)), max_diff)
+            & simd.le(simd.abs(simd.sub(a.y, b.y)), max_diff)
+            & simd.le(simd.abs(simd.sub(a.z, b.z)), max_diff)
+            & simd.le(simd.abs(simd.sub(a.w, b.w)), max_diff),
+    )
+        == 15
 }

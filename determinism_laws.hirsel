@@ -117,11 +117,14 @@ fn run_determinism_scenario() -> String {
         let b = query.aabb_from_center_half_extents(c, he)
         list.push(mut items, BvhItem(id: id, bounds: b))
         grid.insert(mut sg, id, b)
-        hash_u32(mut h, if query.frustum_intersects_aabb(frustum, b) {
-            1u32
-        } else {
-            0u32
-        })
+        hash_u32(
+            mut h,
+            if query.frustum_intersects_aabb(frustum, b) {
+                1u32
+            } else {
+                0u32
+            },
+        )
     }
     for i in 0u64 .. 16 {
         let id: u32 = int.narrow(i * 33 + 7)
@@ -177,11 +180,14 @@ fn run_determinism_scenario() -> String {
             None => hash_u32(mut h, 0u32),
         }
         hash_f32(mut h, query.capsule_aabb_distance_squared(cap, qbox))
-        hash_u32(mut h, if query.capsule_aabb(cap, qbox) {
-            1u32
-        } else {
-            0u32
-        })
+        hash_u32(
+            mut h,
+            if query.capsule_aabb(cap, qbox) {
+                1u32
+            } else {
+                0u32
+            },
+        )
     }
     digest_hex(std.sha256.finish(h))
 }

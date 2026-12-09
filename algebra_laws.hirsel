@@ -28,11 +28,11 @@ fn rand_f32_range(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
 }
 
 fn rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
-    vec3.new(rand_f32_range(mut rng, lo, hi), rand_f32_range(mut rng, lo, hi), rand_f32_range(
-        mut rng,
-        lo,
-        hi,
-    ))
+    vec3.new(
+        rand_f32_range(mut rng, lo, hi),
+        rand_f32_range(mut rng, lo, hi),
+        rand_f32_range(mut rng, lo, hi),
+    )
 }
 
 fn rand_unit_quat(mut rng: std.rand.Pcg) -> Quat {
@@ -107,8 +107,9 @@ pub fn quat_inverse_and_rotation_preserve_identity_and_length() -> Result[(), St
         if f32_ulp_distance(prod.w, 1.0f32) > 8u32 {
             return Error("q * q^-1 w exceeded 8 ULP")
         }
-        if float.gt(float.abs(prod.x), 1.0e-6f32) || float.gt(float.abs(prod.y), 1.0e-6f32) ||
-            float.gt(float.abs(prod.z), 1.0e-6f32) {
+        if float.gt(float.abs(prod.x), 1.0e-6f32)
+            || float.gt(float.abs(prod.y), 1.0e-6f32)
+            || float.gt(float.abs(prod.z), 1.0e-6f32) {
             return Error("q * q^-1 imaginary part exceeded 1e-6")
         }
         let uq = quat.normalize(raw)
@@ -131,8 +132,8 @@ pub fn quat_inverse_and_rotation_preserve_identity_and_length() -> Result[(), St
         return Error("90 deg Z rotation did not map +X to +Y")
     }
     let (axis, angle) = quat.to_axis_angle(qz)
-    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32) || float.gt(float.abs(angle - FRAC_PI_2),
-        1.0e-6f32) {
+    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32)
+        || float.gt(float.abs(angle - FRAC_PI_2), 1.0e-6f32) {
         return Error("quat.to_axis_angle failed round-trip")
     }
     // Slerp midpoint between 0 and 90 deg around Z is 45 deg around Z.
@@ -167,9 +168,10 @@ pub fn mat4_inverse_transpose_and_simd_batch_parity() -> Result[(), String] {
         if !mat4.approx_eq(prod, ident, 5.0e-5f32) {
             return Error("M * M^-1 deviated from identity")
         }
-        if f32_ulp_distance(simd.extract(prod.x, 0), 1.0f32) > 256u32 || f32_ulp_distance(
-            simd.extract(prod.y, 1), 1.0f32) > 256u32 || f32_ulp_distance(simd.extract(prod.z, 2),
-            1.0f32) > 256u32 || f32_ulp_distance(simd.extract(prod.w, 3), 1.0f32) > 256u32 {
+        if f32_ulp_distance(simd.extract(prod.x, 0), 1.0f32) > 256u32
+            || f32_ulp_distance(simd.extract(prod.y, 1), 1.0f32) > 256u32
+            || f32_ulp_distance(simd.extract(prod.z, 2), 1.0f32) > 256u32
+            || f32_ulp_distance(simd.extract(prod.w, 3), 1.0f32) > 256u32 {
             return Error("M * M^-1 diagonal ULP bound exceeded")
         }
         let tt = mat4.transpose(mat4.transpose(m))
@@ -284,9 +286,9 @@ pub fn pack_writes_little_endian_column_major_gpu_bytes() -> Result[(), String] 
     if list.len(vb) != 32 {
         return Error("put_vertex_pos_norm_uv did not emit 32 bytes")
     }
-    if !vec3.bits_eq(pack.read_vec3(vb, 0), vec3.new(1.0f32, 2.0f32, 3.0f32)) || !vec3.bits_eq(
-        pack.read_vec3(vb, 12), vec3.new(0.0f32, 1.0f32, 0.0f32)) || !vec2.bits_eq(
-        pack.read_vec2(vb, 24), vec2.new(0.25f32, 0.75f32)) {
+    if !vec3.bits_eq(pack.read_vec3(vb, 0), vec3.new(1.0f32, 2.0f32, 3.0f32))
+        || !vec3.bits_eq(pack.read_vec3(vb, 12), vec3.new(0.0f32, 1.0f32, 0.0f32))
+        || !vec2.bits_eq(pack.read_vec2(vb, 24), vec2.new(0.25f32, 0.75f32)) {
         return Error("packed vertex fields did not match")
     }
     Ok(())
@@ -297,8 +299,10 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     let v2_lo = vec2.min(vec2.new(3.0f32, -1.0f32), vec2.new(1.0f32, 2.0f32))
     let v2_hi = vec2.max(vec2.new(3.0f32, -1.0f32), vec2.new(1.0f32, 2.0f32))
     let v2_cl = vec2.clamp(vec2.new(5.0f32, -5.0f32), v2_lo, v2_hi)
-    if !vec2.eq(v2_lo, vec2.new(1.0f32, -1.0f32)) || !vec2.eq(v2_hi, vec2.new(3.0f32, 2.0f32)) ||
-        !vec2.eq(v2_cl, vec2.new(3.0f32, -1.0f32)) || !vec2.is_finite(v2_cl) {
+    if !vec2.eq(v2_lo, vec2.new(1.0f32, -1.0f32))
+        || !vec2.eq(v2_hi, vec2.new(3.0f32, 2.0f32))
+        || !vec2.eq(v2_cl, vec2.new(3.0f32, -1.0f32))
+        || !vec2.is_finite(v2_cl) {
         return 1u32
     }
     let Some(v2_n) = vec2.try_normalize(vec2.new(3.0f32, 4.0f32)) else {
@@ -311,9 +315,10 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     let v3_lo = vec3.min(vec3.new(3.0f32, -1.0f32, 4.0f32), vec3.new(1.0f32, 2.0f32, -2.0f32))
     let v3_hi = vec3.max(vec3.new(3.0f32, -1.0f32, 4.0f32), vec3.new(1.0f32, 2.0f32, -2.0f32))
     let v3_cl = vec3.clamp(vec3.new(5.0f32, -5.0f32, 0.0f32), v3_lo, v3_hi)
-    if !vec3.eq(v3_lo, vec3.new(1.0f32, -1.0f32, -2.0f32)) || !vec3.eq(v3_hi,
-        vec3.new(3.0f32, 2.0f32, 4.0f32)) || !vec3.eq(v3_cl, vec3.new(3.0f32, -1.0f32, 0.0f32)) ||
-        !vec3.is_finite(v3_cl) {
+    if !vec3.eq(v3_lo, vec3.new(1.0f32, -1.0f32, -2.0f32))
+        || !vec3.eq(v3_hi, vec3.new(3.0f32, 2.0f32, 4.0f32))
+        || !vec3.eq(v3_cl, vec3.new(3.0f32, -1.0f32, 0.0f32))
+        || !vec3.is_finite(v3_cl) {
         return 4u32
     }
     let Some(v3_n) = vec3.try_normalize(vec3.new(0.0f32, 3.0f32, 4.0f32)) else {
@@ -332,9 +337,10 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
         vec4.new(1.0f32, 2.0f32, -2.0f32, 1.5f32),
     )
     let v4_cl = vec4.clamp(vec4.new(5.0f32, -5.0f32, 0.0f32, 9.0f32), v4_lo, v4_hi)
-    if !vec4.eq(v4_lo, vec4.new(1.0f32, -1.0f32, -2.0f32, 0.5f32)) || !vec4.eq(v4_hi,
-        vec4.new(3.0f32, 2.0f32, 4.0f32, 1.5f32)) || !vec4.eq(v4_cl,
-        vec4.new(3.0f32, -1.0f32, 0.0f32, 1.5f32)) || !vec4.is_finite(v4_cl) {
+    if !vec4.eq(v4_lo, vec4.new(1.0f32, -1.0f32, -2.0f32, 0.5f32))
+        || !vec4.eq(v4_hi, vec4.new(3.0f32, 2.0f32, 4.0f32, 1.5f32))
+        || !vec4.eq(v4_cl, vec4.new(3.0f32, -1.0f32, 0.0f32, 1.5f32))
+        || !vec4.is_finite(v4_cl) {
         return 7u32
     }
     let Some(v4_n) = vec4.try_normalize(vec4.new(0.0f32, 0.0f32, 3.0f32, 4.0f32)) else {
@@ -351,13 +357,15 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     let q_rx = quat.from_rotation_x(FRAC_PI_4)
     let q_ry = quat.from_rotation_y(FRAC_PI_4)
     let q_rz = quat.from_rotation_z(FRAC_PI_2)
-    if !quat.bits_eq(q_try, q_aa) || !quat.approx_eq(q_aa, q_rz, 1.0e-6f32) || !quat.is_finite(
-        q_rx) || !quat.is_finite(q_ry) {
+    if !quat.bits_eq(q_try, q_aa)
+        || !quat.approx_eq(q_aa, q_rz, 1.0e-6f32)
+        || !quat.is_finite(q_rx)
+        || !quat.is_finite(q_ry) {
         return 11u32
     }
     let (axis, angle) = quat.to_axis_angle(q_rz)
-    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32) || float.gt(float.abs(angle - FRAC_PI_2),
-        1.0e-6f32) {
+    if !vec3.approx_eq(axis, vec3.unit_z(), 1.0e-6f32)
+        || float.gt(float.abs(angle - FRAC_PI_2), 1.0e-6f32) {
         return 12u32
     }
     let Some(q_norm) = quat.try_normalize(quat.new(0.0f32, 0.0f32, 0.0f32, 2.0f32)) else {
@@ -367,8 +375,8 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
         return 14u32
     }
     let q_mid = quat.slerp(q_norm, q_rz, 0.5f32)
-    if !quat.approx_eq(quat.mul(q_rz, q_inv), quat.identity(), 1.0e-6f32) || !quat.approx_eq(q_mid,
-        quat.from_rotation_z(FRAC_PI_4), 1.0e-6f32) {
+    if !quat.approx_eq(quat.mul(q_rz, q_inv), quat.identity(), 1.0e-6f32)
+        || !quat.approx_eq(q_mid, quat.from_rotation_z(FRAC_PI_4), 1.0e-6f32) {
         return 15u32
     }
     // mat4
@@ -378,13 +386,16 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     }
     let proj = mat4.perspective_reversed_z_rh(FRAC_PI_2, 1.5f32, 0.5f32, 100.0f32)
     let proj_inf = mat4.perspective_infinite_reversed_z_rh(FRAC_PI_2, 1.5f32, 0.5f32)
-    if !mat4.approx_eq(mat4.mul(m, m_inv), mat4.identity(), 1.0e-5f32) || !mat4.is_finite(proj) ||
-        !mat4.is_finite(proj_inf) {
+    if !mat4.approx_eq(mat4.mul(m, m_inv), mat4.identity(), 1.0e-5f32)
+        || !mat4.is_finite(proj)
+        || !mat4.is_finite(proj_inf) {
         return 17u32
     }
     // query
-    let box_a = query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32),
-        vec3.new(1.0f32, 1.0f32, 1.0f32))
+    let box_a = query.aabb_new(
+        vec3.new(-1.0f32, -1.0f32, -1.0f32),
+        vec3.new(1.0f32, 1.0f32, 1.0f32),
+    )
     let box_b = query.aabb_from_center_half_extents(
         vec3.new(2.0f32, 0.0f32, 0.0f32),
         vec3.splat(1.0f32),
@@ -394,11 +405,15 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     let Some(box_p) = query.aabb_from_points(points) else {
         return 18u32
     }
-    if !query.aabb_eq(box_u,
-        query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 1.0f32, 1.0f32))) ||
-        !query.aabb_eq(box_e,
-        query.aabb_new(vec3.new(-2.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 4.0f32, 1.0f32))) ||
-        !query.aabb_eq(box_p, box_a) {
+    if !query.aabb_eq(
+        box_u,
+        query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 1.0f32, 1.0f32)),
+    )
+        || !query.aabb_eq(
+            box_e,
+            query.aabb_new(vec3.new(-2.0f32, -1.0f32, -1.0f32), vec3.new(3.0f32, 4.0f32, 1.0f32)),
+        )
+        || !query.aabb_eq(box_p, box_a) {
         return 19u32
     }
     let seg_c = query.point_segment_closest(
@@ -410,9 +425,14 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     if !vec3.eq(seg_c, vec3.new(0.5f32, 0.0f32, 0.0f32)) || !vec3.eq(box_c, vec3.unit_x()) {
         return 20u32
     }
-    let cap = query.capsule_new(vec3.new(0.0f32, 0.0f32, 0.0f32), vec3.new(0.0f32, 1.0f32, 0.0f32),
-        0.5f32)
-    let Some(hit_t) = query.ray_capsule(
+    let cap = query.capsule_new(
+        vec3.new(0.0f32, 0.0f32, 0.0f32),
+        vec3.new(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+    )
+    let Some(
+        hit_t,
+    ) = query.ray_capsule(
         query.ray_new(vec3.new(0.0f32, 0.5f32, 3.0f32), vec3.new(0.0f32, 0.0f32, -1.0f32)),
         cap,
         0.0f32,
@@ -420,9 +440,9 @@ fn check_pure_math_noalloc(points: List[Vec3], sg: grid.SpatialGrid) -> u32 noal
     ) else {
         return 21u32
     }
-    if float.gt(float.abs(hit_t - 2.5f32), 1.0e-5f32) || !float.eq(
-        query.capsule_aabb_distance_squared(cap, box_a), 0.0f32) || !query.capsule_aabb(cap,
-        box_a) {
+    if float.gt(float.abs(hit_t - 2.5f32), 1.0e-5f32)
+        || !float.eq(query.capsule_aabb_distance_squared(cap, box_a), 0.0f32)
+        || !query.capsule_aabb(cap, box_a) {
         return 22u32
     }
     let Some(contact) = query.capsule_aabb_contact(cap, box_a) else {

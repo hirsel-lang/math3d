@@ -114,20 +114,23 @@ fn partition_median(mut items: List[math3d.BvhItem], start: u64, count: u64, axi
         list.push(mut sub, items[start + i])
         i += 1
     }
-    std.list.sort(mut sub, fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
-        let ca = axis_value(query.aabb_center(a.bounds), axis)
-        let cb = axis_value(query.aabb_center(b.bounds), axis)
-        match float.total_order(ca, cb) {
-            Equal => if a.id < b.id {
-                Less
-            } else if a.id > b.id {
-                Greater
-            } else {
-                Equal
-            },
-            other => other,
-        }
-    })
+    std.list.sort(
+        mut sub,
+        fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
+            let ca = axis_value(query.aabb_center(a.bounds), axis)
+            let cb = axis_value(query.aabb_center(b.bounds), axis)
+            match float.total_order(ca, cb) {
+                Equal => if a.id < b.id {
+                    Less
+                } else if a.id > b.id {
+                    Greater
+                } else {
+                    Equal
+                },
+                other => other,
+            }
+        },
+    )
     let mut w: u64 = 0
     while w < count {
         let _ = list.set(mut items, start + w, sub[w])
@@ -284,21 +287,20 @@ pub fn build(items: List[math3d.BvhItem]) -> Bvh {
     for item in items {
         list.push(mut owned, item)
     }
-    std.list.sort(mut owned, fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
-        if a.id < b.id {
-            Less
-        } else if a.id > b.id {
-            Greater
-        } else {
-            Equal
-        }
-    })
-    let mut nodes: List[BvhNode] = list.with_capacity(2 * n)
-    let root = BvhNode(
-        bounds: range_bounds(owned, 0, n),
-        left_or_first: 0,
-        count: int.narrow(n),
+    std.list.sort(
+        mut owned,
+        fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
+            if a.id < b.id {
+                Less
+            } else if a.id > b.id {
+                Greater
+            } else {
+                Equal
+            }
+        },
     )
+    let mut nodes: List[BvhNode] = list.with_capacity(2 * n)
+    let root = BvhNode(bounds: range_bounds(owned, 0, n), left_or_first: 0, count: int.narrow(n))
     list.push(mut nodes, root)
     split_node(mut nodes, mut owned, 0)
     Bvh(nodes: nodes, items: owned)
@@ -408,8 +410,9 @@ pub fn query_ray_closest(
             let mut i: u64 = 0
             while i < count {
                 let item = bvh.items[first + i]
-                if let Some(hit_t) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir,
-                    t_min, best_t) {
+                if let Some(
+                    hit_t,
+                ) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir, t_min, best_t) {
                     let take_hit = match best {
                         None => true,
                         Some(prev) => {
@@ -468,12 +471,7 @@ pub fn query_ray_closest(
 }
 
 /// Returns all ray hits in `[t_min, t_max]` sorted by `(float.total_order(t), id)`.
-pub fn query_ray_all(
-    bvh: Bvh,
-    ray: math3d.Ray,
-    t_min: f32,
-    t_max: f32,
-) -> List[math3d.RayHit] {
+pub fn query_ray_all(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32) -> List[math3d.RayHit] {
     let mut hits: List[math3d.RayHit] = list.new()
     if list.len(bvh.nodes) == 0 || !float.le(t_min, t_max) {
         return hits
@@ -506,8 +504,9 @@ pub fn query_ray_all(
             let mut i: u64 = 0
             while i < count {
                 let item = bvh.items[first + i]
-                if let Some(hit_t) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir,
-                    t_min, t_max) {
+                if let Some(
+                    hit_t,
+                ) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir, t_min, t_max) {
                     list.push(mut hits, math3d.RayHit(t: hit_t, id: item.id))
                 }
                 i += 1
@@ -515,7 +514,9 @@ pub fn query_ray_all(
         } else {
             let left_idx: u64 = int.widen(node.left_or_first)
             let right_idx = left_idx + 1
-            if let Some(_) = node_ray_slab_simd(
+            if let Some(
+                _,
+            ) = node_ray_slab_simd(
                 bvh.nodes[right_idx].bounds,
                 v_orig,
                 is_zero,
@@ -525,7 +526,9 @@ pub fn query_ray_all(
             ) {
                 list.push(mut stack, int.narrow(right_idx))
             }
-            if let Some(_) = node_ray_slab_simd(
+            if let Some(
+                _,
+            ) = node_ray_slab_simd(
                 bvh.nodes[left_idx].bounds,
                 v_orig,
                 is_zero,
@@ -537,18 +540,21 @@ pub fn query_ray_all(
             }
         }
     }
-    std.list.sort(mut hits, fn(a: math3d.RayHit, b: math3d.RayHit) -> Order {
-        match float.total_order(a.t, b.t) {
-            Equal => if a.id < b.id {
-                Less
-            } else if a.id > b.id {
-                Greater
-            } else {
-                Equal
-            },
-            other => other,
-        }
-    })
+    std.list.sort(
+        mut hits,
+        fn(a: math3d.RayHit, b: math3d.RayHit) -> Order {
+            match float.total_order(a.t, b.t) {
+                Equal => if a.id < b.id {
+                    Less
+                } else if a.id > b.id {
+                    Greater
+                } else {
+                    Equal
+                },
+                other => other,
+            }
+        },
+    )
     hits
 }
 

@@ -116,6 +116,10 @@ fn read_column(buf: Bytes, at: u64) -> Simd[f32, 4] noalloc {
 }
 
 pub fn read_mat4(buf: Bytes, at: u64) -> math3d.Mat4 noalloc {
-    math3d.Mat4(x: read_column(buf, at), y: read_column(buf, at + 16), z: read_column(buf, at + 32),
-        w: read_column(buf, at + 48))
+    math3d.Mat4(
+        x: read_column(buf, at),
+        y: read_column(buf, at + 16),
+        z: read_column(buf, at + 32),
+        w: read_column(buf, at + 48),
+    )
 }

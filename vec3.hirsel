@@ -144,8 +144,9 @@ pub fn eq(a: math3d.Vec3, b: math3d.Vec3) -> bool noalloc {
 }
 
 pub fn bits_eq(a: math3d.Vec3, b: math3d.Vec3) -> bool noalloc {
-    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
-        float.to_bits32(a.z) == float.to_bits32(b.z)
+    float.to_bits32(a.x) == float.to_bits32(b.x)
+        && float.to_bits32(a.y) == float.to_bits32(b.y)
+        && float.to_bits32(a.z) == float.to_bits32(b.z)
 }
 
 pub fn is_finite(a: math3d.Vec3) -> bool noalloc {
@@ -153,6 +154,7 @@ pub fn is_finite(a: math3d.Vec3) -> bool noalloc {
 }
 
 pub fn approx_eq(a: math3d.Vec3, b: math3d.Vec3, tol: f32) -> bool noalloc {
-    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
-        float.abs(a.z - b.z), tol)
+    float.le(float.abs(a.x - b.x), tol)
+        && float.le(float.abs(a.y - b.y), tol)
+        && float.le(float.abs(a.z - b.z), tol)
 }

@@ -5,11 +5,7 @@ fn q_rand_f32(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> f32 {
 }
 
 fn q_rand_vec3(mut rng: std.rand.Pcg, lo: f32, hi: f32) -> Vec3 {
-    vec3.new(
-        q_rand_f32(mut rng, lo, hi),
-        q_rand_f32(mut rng, lo, hi),
-        q_rand_f32(mut rng, lo, hi),
-    )
+    vec3.new(q_rand_f32(mut rng, lo, hi), q_rand_f32(mut rng, lo, hi), q_rand_f32(mut rng, lo, hi))
 }
 
 fn q_rand_aabb(mut rng: std.rand.Pcg, center_bound: f32, max_extent: f32) -> Aabb {
@@ -85,8 +81,8 @@ pub fn ray_aabb_matches_scalar_oracle_and_edge_cases() -> Result[(), String] {
         match (got, want) {
             (None, None) => (),
             (Some(g), Some(w)) => {
-                if float.to_bits32(g.t_min) != float.to_bits32(w.t_min) || float.to_bits32(
-                    g.t_max) != float.to_bits32(w.t_max) {
+                if float.to_bits32(g.t_min) != float.to_bits32(w.t_min)
+                    || float.to_bits32(g.t_max) != float.to_bits32(w.t_max) {
                     return Error("SIMD ray_aabb disagreed with scalar oracle")
                 }
             },
@@ -104,7 +100,9 @@ pub fn ray_aabb_matches_scalar_oracle_and_edge_cases() -> Result[(), String] {
         return Error("boundary ray with zero x/y dir should hit")
     }
     // NaN origin must miss.
-    if let Some(_) = query.ray_aabb(
+    if let Some(
+        _,
+    ) = query.ray_aabb(
         query.ray_new(vec3.new(std.float.NAN_F32, 0.5f32, 0.5f32), vec3.unit_x()),
         unit,
         0.0f32,
@@ -123,9 +121,12 @@ pub fn aabb_overlaps_matches_scalar_oracle() -> Result[(), String] {
     for _ in 0u64 .. 400 {
         let a = q_rand_aabb(mut rng, 8.0f32, 3.0f32)
         let b = q_rand_aabb(mut rng, 8.0f32, 3.0f32)
-        let want = float.le(a.min.x, b.max.x) && float.le(b.min.x, a.max.x) && float.le(a.min.y,
-            b.max.y) && float.le(b.min.y, a.max.y) && float.le(a.min.z, b.max.z) && float.le(
-            b.min.z, a.max.z)
+        let want = float.le(a.min.x, b.max.x)
+            && float.le(b.min.x, a.max.x)
+            && float.le(a.min.y, b.max.y)
+            && float.le(b.min.y, a.max.y)
+            && float.le(a.min.z, b.max.z)
+            && float.le(b.min.z, a.max.z)
         if query.aabb_overlaps(a, b) != want {
             return Error("aabb_overlaps disagreed with scalar oracle")
         }
@@ -241,8 +242,13 @@ pub fn capsule_aabb_matches_bruteforce_oracle() -> Result[(), String] {
 
 fn clip_space_point_inside_reversed_z(vp: Mat4, p: Vec3) -> bool {
     let c = mat4.mul_vec4(vp, vec4.from_vec3(p, 1.0f32))
-    float.gt(c.w, 0.0f32) && float.ge(c.x, -c.w) && float.le(c.x, c.w) && float.ge(c.y, -c.w) &&
-        float.le(c.y, c.w) && float.ge(c.z, 0.0f32) && float.le(c.z, c.w)
+    float.gt(c.w, 0.0f32)
+        && float.ge(c.x, -c.w)
+        && float.le(c.x, c.w)
+        && float.ge(c.y, -c.w)
+        && float.le(c.y, c.w)
+        && float.ge(c.z, 0.0f32)
+        && float.le(c.z, c.w)
 }
 
 /// bug: Gribb-Hartmann plane extraction uses wrong row combinations or flipped signs for reversed-Z.
@@ -267,12 +273,20 @@ pub fn frustum_extraction_and_culling_match_clip_space_oracle() -> Result[(), St
         // Check away from razor-thin plane boundaries (1e-4 tolerance).
         let c = mat4.mul_vec4(vp, vec4.from_vec3(p, 1.0f32))
         let eps = 1.0e-3f32 * std.float.max_f32(1.0f32, float.abs(c.w))
-        let strictly_in = float.gt(c.w, eps) && float.gt(c.x + c.w, eps) && float.gt(c.w - c.x,
-            eps) && float.gt(c.y + c.w, eps) && float.gt(c.w - c.y, eps) && float.gt(c.z, eps) &&
-            float.gt(c.w - c.z, eps)
-        let strictly_out = float.lt(c.w, -eps) || float.lt(c.x + c.w, -eps) || float.lt(c.w - c.x,
-            -eps) || float.lt(c.y + c.w, -eps) || float.lt(c.w - c.y, -eps) || float.lt(c.z,
-            -eps) || float.lt(c.w - c.z, -eps)
+        let strictly_in = float.gt(c.w, eps)
+            && float.gt(c.x + c.w, eps)
+            && float.gt(c.w - c.x, eps)
+            && float.gt(c.y + c.w, eps)
+            && float.gt(c.w - c.y, eps)
+            && float.gt(c.z, eps)
+            && float.gt(c.w - c.z, eps)
+        let strictly_out = float.lt(c.w, -eps)
+            || float.lt(c.x + c.w, -eps)
+            || float.lt(c.w - c.x, -eps)
+            || float.lt(c.y + c.w, -eps)
+            || float.lt(c.w - c.y, -eps)
+            || float.lt(c.z, -eps)
+            || float.lt(c.w - c.z, -eps)
         if strictly_in && !in_frust {
             return Error("frustum_contains_point rejected a point strictly inside clip volume")
         }

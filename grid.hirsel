@@ -29,12 +29,7 @@ pub fn new(cell_size: f32) -> Result[SpatialGrid, String] {
     if !std.float.is_finite_f32(inv) {
         return Error("cell_size reciprocal overflowed")
     }
-    Ok(SpatialGrid(
-        cell_size: cell_size,
-        inv_cell_size: inv,
-        entries: map.new(),
-        cells: map.new(),
-    ))
+    Ok(SpatialGrid(cell_size: cell_size, inv_cell_size: inv, entries: map.new(), cells: map.new()))
 }
 
 pub fn len(grid: SpatialGrid) -> u64 noalloc {
@@ -99,19 +94,22 @@ fn remove_from_cells(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
             let mut cz = lo.z
             while cz <= hi.z {
                 let key = CellKey(x: cx, y: cy, z: cz)
-                let became_empty = match map.update(mut grid.cells, key, fn(mut bucket: List[
-                    u32]) -> bool {
-                    let n = list.len(bucket)
-                    let mut i: u64 = 0
-                    while i < n {
-                        if bucket[i] == id {
-                            let _ = std.list.swap_remove(mut bucket, i)
-                            break
+                let became_empty = match map.update(
+                    mut grid.cells,
+                    key,
+                    fn(mut bucket: List[u32]) -> bool {
+                        let n = list.len(bucket)
+                        let mut i: u64 = 0
+                        while i < n {
+                            if bucket[i] == id {
+                                let _ = std.list.swap_remove(mut bucket, i)
+                                break
+                            }
+                            i += 1
                         }
-                        i += 1
-                    }
-                    list.len(bucket) == 0
-                }) {
+                        list.len(bucket) == 0
+                    },
+                ) {
                     Some(empty) => empty,
                     None => false,
                 }
@@ -149,9 +147,13 @@ pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
             let mut cz = lo.z
             while cz <= hi.z {
                 let key = CellKey(x: cx, y: cy, z: cz)
-                let updated = map.update(mut grid.cells, key, fn(mut bucket: List[u32]) {
-                    list.push(mut bucket, id)
-                })
+                let updated = map.update(
+                    mut grid.cells,
+                    key,
+                    fn(mut bucket: List[u32]) {
+                        list.push(mut bucket, id)
+                    },
+                )
                 if let None = updated {
                     let mut bucket: List[u32] = list.with_capacity(4)
                     list.push(mut bucket, id)
@@ -174,8 +176,9 @@ pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
     if !vec3.is_finite(box.min) || !vec3.is_finite(box.max) {
         return candidates
     }
-    if !float.le(box.min.x, box.max.x) || !float.le(box.min.y, box.max.y) || !float.le(box.min.z,
-        box.max.z) {
+    if !float.le(box.min.x, box.max.x)
+        || !float.le(box.min.y, box.max.y)
+        || !float.le(box.min.z, box.max.z) {
         return candidates
     }
     let (lo, hi) = cell_range(box, grid.inv_cell_size)

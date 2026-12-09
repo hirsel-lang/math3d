@@ -116,8 +116,11 @@ pub fn mul(a: math3d.Quat, b: math3d.Quat) -> math3d.Quat noalloc {
     let x = float.mul_add(a.w, b.x, float.mul_add(a.x, b.w, float.mul_add(a.y, b.z, -(a.z * b.y))))
     let y = float.mul_add(a.w, b.y, float.mul_add(-a.x, b.z, float.mul_add(a.y, b.w, a.z * b.x)))
     let z = float.mul_add(a.w, b.z, float.mul_add(a.x, b.y, float.mul_add(-a.y, b.x, a.z * b.w)))
-    let w = float.mul_add(a.w, b.w, float.mul_add(-a.x, b.x, float.mul_add(-a.y, b.y, -(a.z *
-        b.z))))
+    let w = float.mul_add(
+        a.w,
+        b.w,
+        float.mul_add(-a.x, b.x, float.mul_add(-a.y, b.y, -(a.z * b.z))),
+    )
     new(x, y, z, w)
 }
 
@@ -197,16 +200,22 @@ pub fn eq(a: math3d.Quat, b: math3d.Quat) -> bool noalloc {
 }
 
 pub fn bits_eq(a: math3d.Quat, b: math3d.Quat) -> bool noalloc {
-    float.to_bits32(a.x) == float.to_bits32(b.x) && float.to_bits32(a.y) == float.to_bits32(b.y) &&
-        float.to_bits32(a.z) == float.to_bits32(b.z) && float.to_bits32(a.w) == float.to_bits32(b.w)
+    float.to_bits32(a.x) == float.to_bits32(b.x)
+        && float.to_bits32(a.y) == float.to_bits32(b.y)
+        && float.to_bits32(a.z) == float.to_bits32(b.z)
+        && float.to_bits32(a.w) == float.to_bits32(b.w)
 }
 
 pub fn is_finite(q: math3d.Quat) -> bool noalloc {
-    std.float.is_finite_f32(q.x) && std.float.is_finite_f32(q.y) && std.float.is_finite_f32(q.z) &&
-        std.float.is_finite_f32(q.w)
+    std.float.is_finite_f32(q.x)
+        && std.float.is_finite_f32(q.y)
+        && std.float.is_finite_f32(q.z)
+        && std.float.is_finite_f32(q.w)
 }
 
 pub fn approx_eq(a: math3d.Quat, b: math3d.Quat, tol: f32) -> bool noalloc {
-    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
-        float.abs(a.z - b.z), tol) && float.le(float.abs(a.w - b.w), tol)
+    float.le(float.abs(a.x - b.x), tol)
+        && float.le(float.abs(a.y - b.y), tol)
+        && float.le(float.abs(a.z - b.z), tol)
+        && float.le(float.abs(a.w - b.w), tol)
 }

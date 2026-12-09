@@ -165,19 +165,18 @@ pub fn ray_aabb(
 }
 
 /// Closest point on segment `[a, b]` to point `p`.
-pub fn point_segment_closest(p: math3d.Vec3, a: math3d.Vec3, b: math3d.Vec3) ->
-    math3d.Vec3 noalloc {
+pub fn point_segment_closest(
+    p: math3d.Vec3,
+    a: math3d.Vec3,
+    b: math3d.Vec3,
+) -> math3d.Vec3 noalloc {
     let ab = vec3.sub(b, a)
     let denom = vec3.length_squared(ab)
     if !float.gt(denom, 0.0f32) {
         return a
     }
     let t = std.float.clamp_f32(vec3.dot(vec3.sub(p, a), ab) / denom, 0.0f32, 1.0f32)
-    vec3.new(
-        float.mul_add(ab.x, t, a.x),
-        float.mul_add(ab.y, t, a.y),
-        float.mul_add(ab.z, t, a.z),
-    )
+    vec3.new(float.mul_add(ab.x, t, a.x), float.mul_add(ab.y, t, a.y), float.mul_add(ab.z, t, a.z))
 }
 
 /// Closest point on AABB `box` to point `p`.
@@ -239,8 +238,11 @@ pub fn ray_capsule(
     if !float.le(t_min, t_max) || !float.ge(capsule.radius, 0.0f32) {
         return None
     }
-    if !vec3.is_finite(ray.origin) || !vec3.is_finite(ray.dir) || !vec3.is_finite(capsule.a) ||
-        !vec3.is_finite(capsule.b) || !std.float.is_finite_f32(capsule.radius) {
+    if !vec3.is_finite(ray.origin)
+        || !vec3.is_finite(ray.dir)
+        || !vec3.is_finite(capsule.a)
+        || !vec3.is_finite(capsule.b)
+        || !std.float.is_finite_f32(capsule.radius) {
         return None
     }
     let r2 = capsule.radius * capsule.radius
@@ -297,11 +299,7 @@ pub fn ray_capsule(
 }
 
 fn eval_segment(a: math3d.Vec3, d: math3d.Vec3, t: f32) -> math3d.Vec3 noalloc {
-    vec3.new(
-        float.mul_add(d.x, t, a.x),
-        float.mul_add(d.y, t, a.y),
-        float.mul_add(d.z, t, a.z),
-    )
+    vec3.new(float.mul_add(d.x, t, a.x), float.mul_add(d.y, t, a.y), float.mul_add(d.z, t, a.z))
 }
 
 fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 noalloc {
@@ -521,18 +519,21 @@ fn plane_intersects_aabb(plane: math3d.Plane, box: math3d.Aabb) -> bool noalloc 
 
 /// Returns `true` if `p` is inside or on the boundary of `frustum`.
 pub fn frustum_contains_point(frustum: math3d.Frustum, p: math3d.Vec3) -> bool noalloc {
-    float.ge(plane_signed_distance(frustum.left, p), 0.0f32) && float.ge(
-        plane_signed_distance(frustum.right, p), 0.0f32) && float.ge(
-        plane_signed_distance(frustum.bottom, p), 0.0f32) && float.ge(
-        plane_signed_distance(frustum.top, p), 0.0f32) && float.ge(
-        plane_signed_distance(frustum.near, p), 0.0f32) && float.ge(
-        plane_signed_distance(frustum.far, p), 0.0f32)
+    float.ge(plane_signed_distance(frustum.left, p), 0.0f32)
+        && float.ge(plane_signed_distance(frustum.right, p), 0.0f32)
+        && float.ge(plane_signed_distance(frustum.bottom, p), 0.0f32)
+        && float.ge(plane_signed_distance(frustum.top, p), 0.0f32)
+        && float.ge(plane_signed_distance(frustum.near, p), 0.0f32)
+        && float.ge(plane_signed_distance(frustum.far, p), 0.0f32)
 }
 
 /// Conservative frustum-AABB culling test using the positive-vertex check per plane.
 /// Returns `false` only when `box` lies strictly outside at least one frustum plane.
 pub fn frustum_intersects_aabb(frustum: math3d.Frustum, box: math3d.Aabb) -> bool noalloc {
-    plane_intersects_aabb(frustum.left, box) && plane_intersects_aabb(frustum.right, box) &&
-        plane_intersects_aabb(frustum.bottom, box) && plane_intersects_aabb(frustum.top, box) &&
-        plane_intersects_aabb(frustum.near, box) && plane_intersects_aabb(frustum.far, box)
+    plane_intersects_aabb(frustum.left, box)
+        && plane_intersects_aabb(frustum.right, box)
+        && plane_intersects_aabb(frustum.bottom, box)
+        && plane_intersects_aabb(frustum.top, box)
+        && plane_intersects_aabb(frustum.near, box)
+        && plane_intersects_aabb(frustum.far, box)
 }
