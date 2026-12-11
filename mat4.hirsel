@@ -1,3 +1,5 @@
+//! Column-major single-precision 4x4 matrix transforms and SIMD multiplication.
+
 /// Column-major 4x4 single-precision matrix operations.
 ///
 /// Hot operations (`mul`, `mul_vec4`, `transform_point`, `project_point`,
@@ -270,14 +272,14 @@ pub fn determinant(m: math3d.Mat4) -> f32 noalloc {
 pub fn inverse(m: math3d.Mat4) -> Option[math3d.Mat4] noalloc {
     let r0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
     let det = vec4.dot(simd_to_vec4(m.x), r0)
-    if float.eq(det, 0.0f32) || !std.float.is_finite_f32(det) {
+    if float.eq(det, 0.0f32) || !std.float.is_finite(det) {
         return None
     }
     let r1 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.z), simd_to_vec4(m.w)))
     let r2 = cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.w))
     let r3 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.z)))
     let inv_det = 1.0f32 / det
-    if !std.float.is_finite_f32(inv_det) {
+    if !std.float.is_finite(inv_det) {
         return None
     }
     Some(from_cols(

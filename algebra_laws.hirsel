@@ -1,6 +1,6 @@
 /// Algebra, transform, and GPU packing laws against hand-derived values and ULP bounds.
 fn f32_ulp_distance(a: f32, b: f32) -> u32 {
-    if !std.float.is_finite_f32(a) || !std.float.is_finite_f32(b) {
+    if !std.float.is_finite(a) || !std.float.is_finite(b) {
         return 0xffffffffu32
     }
     let ba = float.to_bits32(a)

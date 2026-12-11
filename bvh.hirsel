@@ -1,3 +1,5 @@
+//! Static Bounding Volume Hierarchy built with binned Surface Area Heuristic (SAH).
+
 /// Static Bounding Volume Hierarchy built by binned Surface Area Heuristic (SAH).
 ///
 /// Node tests use local `Simd[f32, 4]` packets. All queries return results in a

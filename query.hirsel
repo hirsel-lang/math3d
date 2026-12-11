@@ -1,3 +1,5 @@
+//! Geometric primitives, raycasts, frustum culling, and intersection queries in f32.
+
 /// Geometric primitives and intersection/culling queries in single-precision f32.
 ///
 /// `aabb_overlaps` and `ray_aabb` use local `Simd[f32, 4]` packets under SEM-11.
@@ -109,7 +111,7 @@ pub fn ray_at(ray: math3d.Ray, t: f32) -> math3d.Vec3 noalloc {
 }
 
 pub fn capsule_new(a: math3d.Vec3, b: math3d.Vec3, radius: f32) -> math3d.Capsule noalloc {
-    if !float.ge(radius, 0.0f32) || !std.float.is_finite_f32(radius) {
+    if !float.ge(radius, 0.0f32) || !std.float.is_finite(radius) {
         fail("invalid Capsule radius")
     }
     math3d.Capsule(a: a, b: b, radius: radius)
@@ -175,7 +177,7 @@ pub fn point_segment_closest(
     if !float.gt(denom, 0.0f32) {
         return a
     }
-    let t = std.float.clamp_f32(vec3.dot(vec3.sub(p, a), ab) / denom, 0.0f32, 1.0f32)
+    let t = std.float.clamp(vec3.dot(vec3.sub(p, a), ab) / denom, 0.0f32, 1.0f32)
     vec3.new(float.mul_add(ab.x, t, a.x), float.mul_add(ab.y, t, a.y), float.mul_add(ab.z, t, a.z))
 }
 
@@ -242,7 +244,7 @@ pub fn ray_capsule(
         || !vec3.is_finite(ray.dir)
         || !vec3.is_finite(capsule.a)
         || !vec3.is_finite(capsule.b)
-        || !std.float.is_finite_f32(capsule.radius) {
+        || !std.float.is_finite(capsule.radius) {
         return None
     }
     let r2 = capsule.radius * capsule.radius
@@ -309,24 +311,24 @@ fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 
     knots[1] = 1.0f32
     let mut count: u64 = 2
     if !float.eq(d.x, 0.0f32) {
-        let k0 = std.float.clamp_f32((box.min.x - a.x) / d.x, 0.0f32, 1.0f32)
-        let k1 = std.float.clamp_f32((box.max.x - a.x) / d.x, 0.0f32, 1.0f32)
+        let k0 = std.float.clamp((box.min.x - a.x) / d.x, 0.0f32, 1.0f32)
+        let k1 = std.float.clamp((box.max.x - a.x) / d.x, 0.0f32, 1.0f32)
         knots[count] = k0
         count += 1
         knots[count] = k1
         count += 1
     }
     if !float.eq(d.y, 0.0f32) {
-        let k0 = std.float.clamp_f32((box.min.y - a.y) / d.y, 0.0f32, 1.0f32)
-        let k1 = std.float.clamp_f32((box.max.y - a.y) / d.y, 0.0f32, 1.0f32)
+        let k0 = std.float.clamp((box.min.y - a.y) / d.y, 0.0f32, 1.0f32)
+        let k1 = std.float.clamp((box.max.y - a.y) / d.y, 0.0f32, 1.0f32)
         knots[count] = k0
         count += 1
         knots[count] = k1
         count += 1
     }
     if !float.eq(d.z, 0.0f32) {
-        let k0 = std.float.clamp_f32((box.min.z - a.z) / d.z, 0.0f32, 1.0f32)
-        let k1 = std.float.clamp_f32((box.max.z - a.z) / d.z, 0.0f32, 1.0f32)
+        let k0 = std.float.clamp((box.min.z - a.z) / d.z, 0.0f32, 1.0f32)
+        let k1 = std.float.clamp((box.max.z - a.z) / d.z, 0.0f32, 1.0f32)
         knots[count] = k0
         count += 1
         knots[count] = k1
@@ -378,7 +380,7 @@ fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 
                 qb_half = float.mul_add(a.z - box.max.z, d.z, qb_half)
             }
             let cand_t = if float.gt(qa, 0.0f32) {
-                std.float.clamp_f32(-qb_half / qa, u, v)
+                std.float.clamp(-qb_half / qa, u, v)
             } else {
                 u
             }
@@ -451,7 +453,7 @@ pub fn capsule_aabb_contact(
 fn normalize_plane(a: f32, b: f32, c: f32, d: f32) -> math3d.Plane noalloc {
     let n = vec3.new(a, b, c)
     let len = vec3.length(n)
-    if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
+    if float.gt(len, 0.0f32) && std.float.is_finite(len) {
         math3d.Plane(normal: vec3.new(a / len, b / len, c / len), d: d / len)
     } else {
         math3d.Plane(normal: n, d: d)

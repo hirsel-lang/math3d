@@ -1,3 +1,5 @@
+//! Deterministic 3D spatial hash grid for AABB broadphase queries.
+
 /// Deterministic 3D spatial hash grid over axis-aligned bounding boxes.
 ///
 /// Queries verify exact AABB overlap and return matching IDs in ascending `u32` order
@@ -22,11 +24,11 @@ const MIN_CELL_COORD: i32 = -1000000
 /// Creates an empty 3D spatial hash grid with uniform cubic cells of side `cell_size`.
 /// Returns `Error` when `cell_size` is not finite and strictly positive.
 pub fn new(cell_size: f32) -> Result[SpatialGrid, String] {
-    if !float.gt(cell_size, 0.0f32) || !std.float.is_finite_f32(cell_size) {
+    if !float.gt(cell_size, 0.0f32) || !std.float.is_finite(cell_size) {
         return Error("cell_size must be finite and positive")
     }
     let inv = 1.0f32 / cell_size
-    if !std.float.is_finite_f32(inv) {
+    if !std.float.is_finite(inv) {
         return Error("cell_size reciprocal overflowed")
     }
     Ok(SpatialGrid(cell_size: cell_size, inv_cell_size: inv, entries: map.new(), cells: map.new()))
@@ -45,7 +47,7 @@ pub fn contains(grid: SpatialGrid, id: u32) -> bool noalloc {
 
 fn cell_coord(v: f32, inv_cell_size: f32) -> i32 {
     let f = float.floor(v * inv_cell_size)
-    if !std.float.is_finite_f32(f) {
+    if !std.float.is_finite(f) {
         return if float.lt(v, 0.0f32) {
             MIN_CELL_COORD
         } else {

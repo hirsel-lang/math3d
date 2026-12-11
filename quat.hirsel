@@ -1,3 +1,5 @@
+//! Single-precision unit quaternion operations for 3D rotations.
+
 /// Single-precision unit quaternion operations for 3D rotations.
 pub fn new(x: f32, y: f32, z: f32, w: f32) -> math3d.Quat noalloc {
     math3d.Quat(x: x, y: y, z: z, w: w)
@@ -92,7 +94,7 @@ pub fn normalize(q: math3d.Quat) -> math3d.Quat noalloc {
 
 pub fn try_normalize(q: math3d.Quat) -> Option[math3d.Quat] noalloc {
     let len = length(q)
-    if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
+    if float.gt(len, 0.0f32) && std.float.is_finite(len) {
         Some(new(q.x / len, q.y / len, q.z / len, q.w / len))
     } else {
         None
@@ -103,7 +105,7 @@ pub fn try_normalize(q: math3d.Quat) -> Option[math3d.Quat] noalloc {
 /// Returns `None` if `length_squared(q)` is zero or non-finite.
 pub fn inverse(q: math3d.Quat) -> Option[math3d.Quat] noalloc {
     let lsq = length_squared(q)
-    if float.gt(lsq, 0.0f32) && std.float.is_finite_f32(lsq) {
+    if float.gt(lsq, 0.0f32) && std.float.is_finite(lsq) {
         Some(new(-q.x / lsq, -q.y / lsq, -q.z / lsq, q.w / lsq))
     } else {
         None
@@ -182,7 +184,7 @@ pub fn slerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
             float.mul_add(t, bw, one_minus_t * a.w),
         ))
     }
-    let clamped = std.float.clamp_f32(d, -1.0f32, 1.0f32)
+    let clamped = std.float.clamp(d, -1.0f32, 1.0f32)
     let theta = std.float.acos_f32(clamped)
     let sin_theta = std.float.sin_f32(theta)
     let w0 = std.float.sin_f32((1.0f32 - t) * theta) / sin_theta
@@ -207,10 +209,10 @@ pub fn bits_eq(a: math3d.Quat, b: math3d.Quat) -> bool noalloc {
 }
 
 pub fn is_finite(q: math3d.Quat) -> bool noalloc {
-    std.float.is_finite_f32(q.x)
-        && std.float.is_finite_f32(q.y)
-        && std.float.is_finite_f32(q.z)
-        && std.float.is_finite_f32(q.w)
+    std.float.is_finite(q.x)
+        && std.float.is_finite(q.y)
+        && std.float.is_finite(q.z)
+        && std.float.is_finite(q.w)
 }
 
 pub fn approx_eq(a: math3d.Quat, b: math3d.Quat, tol: f32) -> bool noalloc {

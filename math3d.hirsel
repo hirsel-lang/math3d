@@ -1,3 +1,5 @@
+//! Deterministic single-precision (f32) 3D math types for realtime simulation and rendering.
+
 /// Deterministic single-precision (f32) 3D math types for realtime simulation and rendering.
 ///
 /// Matrices store four SIMD columns. All floating-point results follow SEM-2

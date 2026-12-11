@@ -1,3 +1,5 @@
+//! Single-precision 4D vector operations.
+
 /// 4D single-precision vector operations.
 pub fn new(x: f32, y: f32, z: f32, w: f32) -> math3d.Vec4 noalloc {
     math3d.Vec4(x: x, y: y, z: z, w: w)
@@ -95,7 +97,7 @@ pub fn normalize(a: math3d.Vec4) -> math3d.Vec4 noalloc {
 
 pub fn try_normalize(a: math3d.Vec4) -> Option[math3d.Vec4] noalloc {
     let len = length(a)
-    if float.gt(len, 0.0f32) && std.float.is_finite_f32(len) {
+    if float.gt(len, 0.0f32) && std.float.is_finite(len) {
         Some(new(a.x / len, a.y / len, a.z / len, a.w / len))
     } else {
         None
@@ -124,10 +126,10 @@ pub fn bits_eq(a: math3d.Vec4, b: math3d.Vec4) -> bool noalloc {
 }
 
 pub fn is_finite(a: math3d.Vec4) -> bool noalloc {
-    std.float.is_finite_f32(a.x)
-        && std.float.is_finite_f32(a.y)
-        && std.float.is_finite_f32(a.z)
-        && std.float.is_finite_f32(a.w)
+    std.float.is_finite(a.x)
+        && std.float.is_finite(a.y)
+        && std.float.is_finite(a.z)
+        && std.float.is_finite(a.w)
 }
 
 pub fn approx_eq(a: math3d.Vec4, b: math3d.Vec4, tol: f32) -> bool noalloc {

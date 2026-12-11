@@ -1,3 +1,5 @@
+//! Little-endian IEEE 754 f32 GPU buffer writers and readers over Bytes.
+
 /// Little-endian IEEE 754 `f32` GPU buffer writers and readers over `Bytes`.
 ///
 /// Matrices are written in column-major order (`x`, `y`, `z`, `w` columns, 64 bytes),
