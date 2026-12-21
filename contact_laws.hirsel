@@ -1,0 +1,280 @@
+fn near_f32(actual: f32, expected: f32) -> bool {
+    float.le(float.abs(actual - expected), 1.0e-6f32)
+}
+
+fn near_vec3(actual: Vec3, expected: Vec3) -> bool {
+    near_f32(actual.x, expected.x)
+        && near_f32(actual.y, expected.y)
+        && near_f32(actual.z, expected.z)
+}
+
+fn unit_box() -> Aabb {
+    query.aabb_new(vec3.new(-1.0f32, -1.0f32, -1.0f32), vec3.new(1.0f32, 1.0f32, 1.0f32))
+}
+
+fn expect_contact(
+    label: String,
+    capsule: Capsule,
+    point_capsule: Vec3,
+    point_aabb: Vec3,
+    normal: Vec3,
+    depth: f32,
+) -> Result[(), String] {
+    let Some(hit) = query.capsule_aabb_contact(capsule, unit_box()) else {
+        return Error("\(label): no contact")
+    }
+    if !near_vec3(hit.point_capsule, point_capsule) {
+        return Error("\(label): capsule point")
+    }
+    if !near_vec3(hit.point_aabb, point_aabb) {
+        return Error("\(label): box point")
+    }
+    if !near_vec3(hit.normal, normal) {
+        return Error("\(label): normal")
+    }
+    if !near_f32(hit.depth, depth) {
+        return Error("\(label): depth \(hit.depth) want \(depth)")
+    }
+    Ok(())
+}
+
+/// bug: A flipped separation normal, a depth measured from the wrong point, a degenerate
+/// capsule falling through, or an interior contact producing NaN.
+/// oracle: hand-derived face, edge, corner, interior, zero-length and touching contacts
+/// against the box [-1, 1]^3.
+@test
+pub fn capsule_aabb_contact_hand_derived() -> Result[(), String] {
+    let s2: f32 = float.sqrt(2.0f32)
+    let s3: f32 = float.sqrt(3.0f32)
+    expect_contact(
+        "face",
+        query.capsule_new(
+            vec3.new(3.0f32, 0.0f32, 0.0f32),
+            vec3.new(2.0f32, 0.0f32, 0.0f32),
+            1.5f32,
+        ),
+        vec3.new(2.0f32, 0.0f32, 0.0f32),
+        vec3.new(1.0f32, 0.0f32, 0.0f32),
+        vec3.new(1.0f32, 0.0f32, 0.0f32),
+        0.5f32,
+    )?
+    expect_contact(
+        "edge",
+        query.capsule_new(
+            vec3.new(2.0f32, 2.0f32, 0.0f32),
+            vec3.new(5.0f32, 5.0f32, 0.0f32),
+            2.0f32,
+        ),
+        vec3.new(2.0f32, 2.0f32, 0.0f32),
+        vec3.new(1.0f32, 1.0f32, 0.0f32),
+        vec3.new(1.0f32 / s2, 1.0f32 / s2, 0.0f32),
+        2.0f32 - s2,
+    )?
+    expect_contact(
+        "corner below",
+        query.capsule_new(
+            vec3.new(-2.0f32, -2.0f32, -2.0f32),
+            vec3.new(-4.0f32, -4.0f32, -4.0f32),
+            2.0f32,
+        ),
+        vec3.new(-2.0f32, -2.0f32, -2.0f32),
+        vec3.new(-1.0f32, -1.0f32, -1.0f32),
+        vec3.new(-1.0f32 / s3, -1.0f32 / s3, -1.0f32 / s3),
+        2.0f32 - s3,
+    )?
+    expect_contact(
+        "zero-length sphere",
+        query.capsule_new(
+            vec3.new(0.0f32, 3.0f32, 0.0f32),
+            vec3.new(0.0f32, 3.0f32, 0.0f32),
+            2.5f32,
+        ),
+        vec3.new(0.0f32, 3.0f32, 0.0f32),
+        vec3.new(0.0f32, 1.0f32, 0.0f32),
+        vec3.new(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+    )?
+    expect_contact(
+        "touching",
+        query.capsule_new(
+            vec3.new(0.0f32, 0.0f32, -3.5f32),
+            vec3.new(0.0f32, 0.0f32, -3.5f32),
+            2.5f32,
+        ),
+        vec3.new(0.0f32, 0.0f32, -3.5f32),
+        vec3.new(0.0f32, 0.0f32, -1.0f32),
+        vec3.new(0.0f32, 0.0f32, -1.0f32),
+        0.0f32,
+    )?
+    let through = query.capsule_new(
+        vec3.new(0.25f32, 0.0f32, -5.0f32),
+        vec3.new(0.25f32, 0.0f32, 5.0f32),
+        0.5f32,
+    )
+    let Some(inside) = query.capsule_aabb_contact(through, unit_box()) else {
+        return Error("interior: no contact")
+    }
+    if !query.aabb_contains_point(unit_box(), inside.point_capsule)
+        || !near_vec3(inside.point_capsule, inside.point_aabb)
+        || !near_vec3(inside.normal, vec3.unit_y())
+        || !near_f32(inside.depth, 0.5f32) {
+        return Error("interior: contact")
+    }
+    let apart = query.capsule_new(
+        vec3.new(0.0f32, 3.5001f32, 0.0f32),
+        vec3.new(0.0f32, 3.5001f32, 0.0f32),
+        2.5f32,
+    )
+    if option.is_some(query.capsule_aabb_contact(apart, unit_box())) {
+        return Error("separated sphere reported contact")
+    }
+    let negative = Capsule(a: vec3.zero(), b: vec3.zero(), radius: -1.0f32)
+    if option.is_some(query.capsule_aabb_contact(negative, unit_box())) {
+        return Error("negative radius reported contact")
+    }
+    let inverted = Aabb(
+        min: vec3.new(1.0f32, 1.0f32, 1.0f32),
+        max: vec3.new(-1.0f32, -1.0f32, -1.0f32),
+    )
+    if option.is_some(query.capsule_aabb_contact(through, inverted)) {
+        return Error("inverted box reported contact")
+    }
+    Ok(())
+}
+
+fn plane_is(plane: Plane, nx: f32, ny: f32, nz: f32, d: f32) -> bool {
+    near_vec3(plane.normal, vec3.new(nx, ny, nz)) && near_f32(plane.d, d)
+}
+
+fn slab(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> Aabb {
+    Aabb(min: vec3.new(x0, y0, z0), max: vec3.new(x1, y1, z1))
+}
+
+/// bug: Row/column confusion, an OpenGL `[-w, w]` far plane in place of the reversed-Z `[0, w]`
+/// one, or a culling test that skips a plane.
+/// oracle: Gribb–Hartmann planes derived by hand for clip = S·p + t with S = diag(2, 4, 0.5)
+/// and t = (0.5, -0.25, 0.125), one box beyond each plane alone, and the 90° perspective cone
+/// |x| <= -z, |y| <= -z, near <= -z <= far.
+@test
+pub fn frustum_planes_cull_each_side() -> Result[(), String] {
+    let vp = mat4.mul(
+        mat4.from_translation(vec3.new(0.5f32, -0.25f32, 0.125f32)),
+        mat4.from_scale(vec3.new(2.0f32, 4.0f32, 0.5f32)),
+    )
+    let f = query.frustum_from_view_proj(vp)
+    if !plane_is(f.left, 1.0f32, 0.0f32, 0.0f32, 0.75f32) {
+        return Error("left plane")
+    }
+    if !plane_is(f.right, -1.0f32, 0.0f32, 0.0f32, 0.25f32) {
+        return Error("right plane")
+    }
+    if !plane_is(f.bottom, 0.0f32, 1.0f32, 0.0f32, 0.1875f32) {
+        return Error("bottom plane")
+    }
+    if !plane_is(f.top, 0.0f32, -1.0f32, 0.0f32, 0.3125f32) {
+        return Error("top plane")
+    }
+    if !plane_is(f.near, 0.0f32, 0.0f32, -1.0f32, 1.75f32) {
+        return Error("near plane")
+    }
+    if !plane_is(f.far, 0.0f32, 0.0f32, 1.0f32, 0.25f32) {
+        return Error("far plane")
+    }
+    let culled = [
+        ("left", slab(-1.0f32, -0.8f32, 0.0f32, 0.1f32, 0.0f32, 1.0f32)),
+        ("right", slab(0.3f32, 0.5f32, 0.0f32, 0.1f32, 0.0f32, 1.0f32)),
+        ("bottom", slab(-0.5f32, 0.0f32, -0.5f32, -0.2f32, 0.0f32, 1.0f32)),
+        ("top", slab(-0.5f32, 0.0f32, 0.32f32, 0.5f32, 0.0f32, 1.0f32)),
+        ("near", slab(-0.5f32, 0.0f32, 0.0f32, 0.1f32, 1.8f32, 2.0f32)),
+        ("far", slab(-0.5f32, 0.0f32, 0.0f32, 0.1f32, -0.5f32, -0.3f32)),
+    ]
+    for (side, box) in culled {
+        if query.frustum_intersects_aabb(f, box) {
+            return Error("box beyond the \(side) plane was kept")
+        }
+    }
+    let touching = [
+        slab(0.25f32, 0.5f32, 0.0f32, 0.1f32, 0.0f32, 1.0f32),
+        slab(-0.5f32, 0.0f32, 0.0f32, 0.1f32, -0.5f32, -0.25f32),
+        slab(-0.75f32, -0.75f32, -0.1875f32, -0.1875f32, 1.75f32, 1.75f32),
+    ]
+    for box in touching {
+        if !query.frustum_intersects_aabb(f, box) {
+            return Error("box touching the frustum was culled")
+        }
+    }
+    let finite = query
+        .frustum_from_view_proj(mat4.perspective_reversed_z_rh(FRAC_PI_2, 1.0f32, 1.0f32, 100.0f32))
+    let infinite = query
+        .frustum_from_view_proj(mat4.perspective_infinite_reversed_z_rh(FRAC_PI_2, 1.0f32, 1.0f32))
+    let cases = [
+        (vec3.new(0.0f32, 0.0f32, -50.0f32), true, true),
+        (vec3.new(49.0f32, -49.0f32, -50.0f32), true, true),
+        (vec3.new(51.0f32, 0.0f32, -50.0f32), false, false),
+        (vec3.new(-51.0f32, 0.0f32, -50.0f32), false, false),
+        (vec3.new(0.0f32, 51.0f32, -50.0f32), false, false),
+        (vec3.new(0.0f32, -51.0f32, -50.0f32), false, false),
+        (vec3.new(0.0f32, 0.0f32, -0.9f32), false, false),
+        (vec3.new(0.0f32, 0.0f32, 0.5f32), false, false),
+        (vec3.new(0.0f32, 0.0f32, -101.0f32), false, true),
+        (vec3.new(0.0f32, 0.0f32, -1000000.0f32), false, true),
+    ]
+    for (p, in_finite, in_infinite) in cases {
+        if query.frustum_contains_point(finite, p) != in_finite {
+            return Error("finite perspective misclassified (\(p.x), \(p.y), \(p.z))")
+        }
+        if query.frustum_contains_point(infinite, p) != in_infinite {
+            return Error("infinite perspective misclassified (\(p.x), \(p.y), \(p.z))")
+        }
+    }
+    Ok(())
+}
+
+/// bug: A grid accepting a zero, negative, NaN or infinite cell size, or one whose reciprocal
+/// overflows, hashes every point into one cell or divides by zero.
+/// oracle: the documented domain, finite and strictly positive with a finite reciprocal.
+@test
+pub fn grid_refuses_degenerate_cell_sizes() -> Result[(), String] {
+    let nan = float.from_bits32(0x7fc00000u32)
+    let inf = float.from_bits32(0x7f800000u32)
+    let subnormal = float.from_bits32(0x00000001u32)
+    for size in [0.0f32, -0.0f32, -1.0f32, nan, inf, -inf, subnormal] {
+        match grid.new(size) {
+            Ok(_) => return Error("grid accepted cell size \(size)"),
+            Error(_) => {},
+        }
+    }
+    match grid.new(1.0e-30f32) {
+        Ok(_) => {},
+        Error(_) => return Error("grid refused a small finite cell size"),
+    }
+    Ok(())
+}
+
+/// bug: An open-interval overlap test or NaN comparisons that read as overlap.
+/// oracle: closed intervals per the documentation, and NaN never overlapping.
+@test
+pub fn aabb_overlap_is_closed_and_nan_false() -> Result[(), String] {
+    let a = unit_box()
+    let face = slab(1.0f32, 2.0f32, -1.0f32, 1.0f32, -1.0f32, 1.0f32)
+    let corner = slab(1.0f32, 2.0f32, 1.0f32, 2.0f32, 1.0f32, 2.0f32)
+    let gap = slab(1.0001f32, 2.0f32, -1.0f32, 1.0f32, -1.0f32, 1.0f32)
+    if !query.aabb_overlaps(a, face) || !query.aabb_overlaps(a, corner) {
+        return Error("touching boxes did not overlap")
+    }
+    if query.aabb_overlaps(a, gap) {
+        return Error("separated boxes overlapped")
+    }
+    let nan = float.from_bits32(0x7fc00000u32)
+    let poisoned = [
+        slab(nan, 0.5f32, -0.5f32, 0.5f32, -0.5f32, 0.5f32),
+        slab(-0.5f32, 0.5f32, -0.5f32, nan, -0.5f32, 0.5f32),
+        slab(-0.5f32, 0.5f32, -0.5f32, 0.5f32, nan, 0.5f32),
+    ]
+    for b in poisoned {
+        if query.aabb_overlaps(a, b) || query.aabb_overlaps(b, a) {
+            return Error("NaN box overlapped")
+        }
+    }
+    Ok(())
+}
