@@ -16,4 +16,4 @@ Deterministic single-precision (`f32`) 3D math, geometric queries, spatial struc
 
 ## Determinism
 
-All operations follow Hirsel SEM-2 (round-to-nearest-even, explicit `float.mul_add`, one canonical NaN) and SEM-11 (`Simd[f32, 4]`), producing bit-identical results across `x86_64` and `aarch64` and across Cranelift and LLVM backends.
+All operations follow Hirsel SEM-2 (round-to-nearest-even, explicit `float.mul_add`, one canonical NaN) and SEM-11 (`Simd[f32, 4]`), producing bit-identical results across `x86_64` and `aarch64`.

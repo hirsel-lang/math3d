@@ -1,12 +1,11 @@
-/// Cross-architecture and cross-backend determinism law.
+/// Cross-architecture determinism law.
 ///
 /// Why a pinned SHA-256 hash is a valid oracle here:
 /// This law does not claim the hash is mathematically derived by hand; rather, it pins
 /// bit-for-bit agreement across targets (`x86_64-unknown-linux-gnu` and
-/// `aarch64-apple-darwin`) and compiler backends (Cranelift and LLVM) with the local
-/// `Simd[f32, 4]` hot paths active. Any target, ISA level, or backend that produces a
-/// different rounding, NaN bit pattern, FMA contraction, or query order will hash to a
-/// different digest and fail this law.
+/// `aarch64-apple-darwin`) with the local `Simd[f32, 4]` hot paths active. Any target or ISA
+/// level that produces a different rounding, NaN bit pattern, FMA contraction, or query order
+/// will hash to a different digest and fail this law.
 fn hash_u32(mut h: std.sha256.Sha256, v: u32) {
     let mut b: Bytes = list.with_capacity(4)
     list.put_word_le(mut b, v)
@@ -196,7 +195,7 @@ const EXPECTED_SCENARIO_SHA256: String =
     "dffadfda31f18fd49a5dfb24fb976d94fb90c4443970acfc3f0a13cec0e5265a"
 
 /// bug: Target-specific float rounding, FMA contraction drift, SIMD lane mismatch, or non-deterministic spatial ordering.
-/// oracle: Pinned SHA-256 digest of all IEEE 754 f32 bit patterns and query IDs across x86_64/aarch64 and Cranelift/LLVM.
+/// oracle: Pinned SHA-256 digest of all IEEE 754 f32 bit patterns and query IDs across x86_64/aarch64.
 @test
 pub fn cross_arch_and_backend_determinism_hash() -> Result[(), String] {
     let got = run_determinism_scenario()
