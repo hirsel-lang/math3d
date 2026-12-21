@@ -17,7 +17,13 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@eeeda9776ad1305c35e17d9a0a47b491930e57c1
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+    with:
+      required: |-
+        hirsel.ai/math3d@1/math3d/capsule_aabb_contact_hand_derived
+        hirsel.ai/math3d@1/math3d/frustum_planes_cull_each_side
+        hirsel.ai/math3d@1/math3d/grid_refuses_degenerate_cell_sizes
+        hirsel.ai/math3d@1/math3d/aabb_overlap_is_closed_and_nan_false
 
   darwin:
     # Darwin keeps its own source-pinned toolchain until a qualified release ships a Darwin asset (G-49).
@@ -44,7 +50,3 @@ jobs:
           hirsel fmt --check .
           hirsel check . --frozen
           hirsel audit . --frozen
-      - name: Run the package laws on LLVM
-        run: hirsel test . --locked --rerun --backend llvm --test-timeout 300 -j 2
-      - name: Run the package laws on Cranelift
-        run: hirsel test . --locked --rerun --backend cranelift --test-timeout 300 -j 2
