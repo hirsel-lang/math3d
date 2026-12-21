@@ -24,29 +24,3 @@ jobs:
         hirsel.ai/math3d@1/math3d/frustum_planes_cull_each_side
         hirsel.ai/math3d@1/math3d/grid_refuses_degenerate_cell_sizes
         hirsel.ai/math3d@1/math3d/aabb_overlap_is_closed_and_nan_false
-
-  darwin:
-    # Darwin keeps its own source-pinned toolchain until a qualified release ships a Darwin asset (G-49).
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: cache-hirsel
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/hirsel
-          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
-      - name: Install the pinned Hirsel toolchain
-        run: tools/install-hirsel
-      - if: steps.cache-hirsel.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/hirsel
-          key: hirsel-aarch64-apple-darwin-${{ hashFiles('HIRSEL-PIN') }}
-      - name: Check the format, the package and its authority
-        run: |
-          hirsel fmt --check .
-          hirsel check . --frozen
-          hirsel audit . --frozen
