@@ -21,6 +21,11 @@ const MAX_CELL_COORD: i32 = 1000000
 
 const MIN_CELL_COORD: i32 = -1000000
 
+/// A box covering more cells than this is filed once, in a cell no coordinate reaches.
+const MAX_CELLS_PER_BOX: u64 = 4096
+
+const LARGE_BOXES: CellKey = CellKey(x: 1000001, y: 1000001, z: 1000001)
+
 /// Creates an empty 3D spatial hash grid with uniform cubic cells of side `cell_size`.
 /// Returns `Error` when `cell_size` is not finite and strictly positive.
 pub fn new(cell_size: f32) -> Result[SpatialGrid, String] {
@@ -73,6 +78,18 @@ fn cell_coord(v: f32, inv_cell_size: f32) -> i32 {
     }
 }
 
+fn axis_cells(lo: i32, hi: i32) -> u64 {
+    if hi < lo {
+        0
+    } else {
+        int.narrow((int.widen(hi) : i64) - (int.widen(lo) : i64) + 1)
+    }
+}
+
+fn cell_count(lo: CellKey, hi: CellKey) -> u64 {
+    axis_cells(lo.x, hi.x) * axis_cells(lo.y, hi.y) * axis_cells(lo.z, hi.z)
+}
+
 fn cell_range(bounds: math3d.Aabb, inv: f32) -> (CellKey, CellKey) {
     let lo = CellKey(
         x: cell_coord(bounds.min.x, inv),
@@ -87,8 +104,18 @@ fn cell_range(bounds: math3d.Aabb, inv: f32) -> (CellKey, CellKey) {
     (lo, hi)
 }
 
+/// The cells `bounds` is filed under.
+fn filing_range(bounds: math3d.Aabb, inv: f32) -> (CellKey, CellKey) {
+    let (lo, hi) = cell_range(bounds, inv)
+    if cell_count(lo, hi) > MAX_CELLS_PER_BOX {
+        (LARGE_BOXES, LARGE_BOXES)
+    } else {
+        (lo, hi)
+    }
+}
+
 fn remove_from_cells(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
-    let (lo, hi) = cell_range(bounds, grid.inv_cell_size)
+    let (lo, hi) = filing_range(bounds, grid.inv_cell_size)
     let mut cx = lo.x
     while cx <= hi.x {
         let mut cy = lo.y
@@ -141,7 +168,7 @@ pub fn remove(mut grid: SpatialGrid, id: u32) -> bool {
 pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
     let _ = remove(mut grid, id)
     map.insert(mut grid.entries, id, bounds)
-    let (lo, hi) = cell_range(bounds, grid.inv_cell_size)
+    let (lo, hi) = filing_range(bounds, grid.inv_cell_size)
     let mut cx = lo.x
     while cx <= hi.x {
         let mut cy = lo.y
@@ -184,6 +211,18 @@ pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
         return candidates
     }
     let (lo, hi) = cell_range(box, grid.inv_cell_size)
+    if cell_count(lo, hi) > map.len(grid.entries) {
+        for (id, entry_box) in grid.entries {
+            if query.aabb_overlaps(entry_box, box) {
+                list.push(mut candidates, id)
+            }
+        }
+        list.sort_ordered(mut candidates)
+        return candidates
+    }
+    if let Some(bucket) = map.get(grid.cells, LARGE_BOXES) {
+        list.append(mut candidates, bucket)
+    }
     let mut cx = lo.x
     while cx <= hi.x {
         let mut cy = lo.y

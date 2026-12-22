@@ -26,6 +26,8 @@ pkg_v1.Package(
             ("spatial_laws.hirsel", "math3d"),
             ("determinism_laws.hirsel", "math3d"),
             ("contact_laws.hirsel", "math3d"),
+            ("limits_vectors.hirsel", "math3d"),
+            ("limits_laws.hirsel", "math3d"),
         ],
         root_limit: Some(268435456),
         grants: [],

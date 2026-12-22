@@ -19,7 +19,29 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
     with:
+      floors: '{".": 25}'
       required: |-
+        hirsel.ai/math3d@1/math3d/ray_capsule_matches_exact_rationals
+        hirsel.ai/math3d@1/math3d/capsule_box_distance_matches_exact_rationals
+        hirsel.ai/math3d@1/math3d/ray_box_interval_matches_exact_rationals
+        hirsel.ai/math3d@1/math3d/closest_segment_point_matches_exact_rationals
+        hirsel.ai/math3d@1/math3d/matrix_inverse_matches_exact_rationals
+        hirsel.ai/math3d@1/math3d/hostile_boxes_hide_nothing_in_the_bvh
+        hirsel.ai/math3d@1/math3d/a_world_sized_box_does_not_visit_every_cell
+        hirsel.ai/math3d@1/math3d/vector_algebra_hand_derived_identities
+        hirsel.ai/math3d@1/math3d/quat_inverse_and_rotation_preserve_identity_and_length
+        hirsel.ai/math3d@1/math3d/mat4_inverse_transpose_and_simd_batch_parity
+        hirsel.ai/math3d@1/math3d/look_at_and_reversed_z_perspective_hand_derived
+        hirsel.ai/math3d@1/math3d/pack_writes_little_endian_column_major_gpu_bytes
+        hirsel.ai/math3d@1/math3d/pure_value_math_and_queries_are_noalloc
+        hirsel.ai/math3d@1/math3d/ray_aabb_matches_scalar_oracle_and_edge_cases
+        hirsel.ai/math3d@1/math3d/aabb_overlaps_matches_scalar_oracle
+        hirsel.ai/math3d@1/math3d/ray_capsule_matches_bruteforce_oracle
+        hirsel.ai/math3d@1/math3d/capsule_aabb_matches_bruteforce_oracle
+        hirsel.ai/math3d@1/math3d/frustum_extraction_and_culling_match_clip_space_oracle
+        hirsel.ai/math3d@1/math3d/bvh_ray_and_box_queries_match_linear_oracle_in_order
+        hirsel.ai/math3d@1/math3d/spatial_grid_insert_remove_and_query_match_linear_oracle
+        hirsel.ai/math3d@1/math3d/cross_arch_and_backend_determinism_hash
         hirsel.ai/math3d@1/math3d/capsule_aabb_contact_hand_derived
         hirsel.ai/math3d@1/math3d/frustum_planes_cull_each_side
         hirsel.ai/math3d@1/math3d/grid_refuses_degenerate_cell_sizes

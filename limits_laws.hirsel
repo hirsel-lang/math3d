@@ -1,0 +1,234 @@
+/// Degenerate and extreme geometry against exact rational answers, plus broadphase inputs
+/// whose size, not their number, is hostile.
+fn split_text(s: String, sep: u8) -> List[String] {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut out: List[String] = list.new()
+    let mut start = 0u64
+    for i in 0u64 .. n + 1 {
+        if i == n || b[i] == sep {
+            if i > start {
+                list.push(mut out, string.from(string.slice(s, start, i)))
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+fn hex_bits(s: String) -> u64 {
+    let mut out = 0u64
+    for c in string.as_bytes(s) {
+        let digit: u64 = if int.is_ascii_digit(c) {
+            int.widen(c - b'0')
+        } else {
+            int.widen(c - b'a' + 10)
+        }
+        out = out * 16 + digit
+    }
+    out
+}
+
+fn single(s: String) -> f32 {
+    float.from_bits32(int.narrow(hex_bits(s)))
+}
+
+fn exact(s: String) -> f64 {
+    float.from_bits64(hex_bits(s))
+}
+
+fn point_at(f: List[String], i: u64) -> Vec3 {
+    vec3.new(single(f[i]), single(f[i + 1]), single(f[i + 2]))
+}
+
+fn column_at(f: List[String], i: u64) -> Vec4 {
+    vec4.new(single(f[i]), single(f[i + 1]), single(f[i + 2]), single(f[i + 3]))
+}
+
+fn within(got: f32, want: String, tolerance: String) -> bool {
+    float.le(float.abs((float.widen(got) : f64) - exact(want)), exact(tolerance))
+}
+
+fn entry(m: Mat4, i: u64) -> f32 {
+    let column = if i < 4 {
+        m.x
+    } else if i < 8 {
+        m.y
+    } else if i < 12 {
+        m.z
+    } else {
+        m.w
+    }
+    match i % 4 {
+        0 => simd.extract(column, 0),
+        1 => simd.extract(column, 1),
+        2 => simd.extract(column, 2),
+        _ => simd.extract(column, 3),
+    }
+}
+
+@test
+pub fn ray_capsule_matches_exact_rationals() -> Result[(), String] {
+    for line in split_text(ray_capsules(), b'\n') {
+        let f = split_text(line, b' ')
+        let hit = query.ray_capsule(
+            query.ray_new(point_at(f, 1), point_at(f, 4)),
+            query.capsule_new(point_at(f, 7), point_at(f, 10), single(f[13])),
+            single(f[14]),
+            single(f[15]),
+        )
+        let good = match hit {
+            None => f[16] == "n",
+            Some(t) => f[16] != "n" && within(t, f[16], f[17]),
+        }
+        if !good {
+            return Error(string.from(line))
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn capsule_box_distance_matches_exact_rationals() -> Result[(), String] {
+    for line in split_text(capsule_boxes(), b'\n') {
+        let f = split_text(line, b' ')
+        let capsule = query.capsule_new(point_at(f, 1), point_at(f, 4), single(f[7]))
+        let box = query.aabb_new(point_at(f, 8), point_at(f, 11))
+        let d2 = query.capsule_aabb_distance_squared(capsule, box)
+        let touches = query.capsule_aabb(capsule, box)
+        let contact = option.is_some(query.capsule_aabb_contact(capsule, box))
+        let agrees = f[16] == "x" || touches == (f[16] == "1")
+        if !within(d2, f[14], f[15]) || !agrees || contact != touches {
+            return Error("got \(d2) \(touches) \(contact) \(line)")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn ray_box_interval_matches_exact_rationals() -> Result[(), String] {
+    for line in split_text(ray_boxes(), b'\n') {
+        let f = split_text(line, b' ')
+        let hit = query.ray_aabb(
+            query.ray_new(point_at(f, 1), point_at(f, 4)),
+            query.aabb_new(point_at(f, 7), point_at(f, 10)),
+            single(f[13]),
+            single(f[14]),
+        )
+        let good = match hit {
+            None => f[15] == "n",
+            Some(
+                h,
+            ) => f[15] != "n" && within(h.t_min, f[15], f[17]) && within(h.t_max, f[16], f[17]),
+        }
+        if !good {
+            return Error(string.from(line))
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn closest_segment_point_matches_exact_rationals() -> Result[(), String] {
+    for line in split_text(segments(), b'\n') {
+        let f = split_text(line, b' ')
+        let p = query.point_segment_closest(point_at(f, 1), point_at(f, 4), point_at(f, 7))
+        if !within(p.x, f[10], f[13]) || !within(p.y, f[11], f[13]) || !within(p.z, f[12], f[13]) {
+            return Error("got \(p.x) \(p.y) \(p.z) \(line)")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn matrix_inverse_matches_exact_rationals() -> Result[(), String] {
+    for line in split_text(inverses(), b'\n') {
+        let f = split_text(line, b' ')
+        let inverse = mat4
+            .inverse(mat4.from_cols(
+            column_at(f, 1),
+            column_at(f, 5),
+            column_at(f, 9),
+            column_at(f, 13),
+        ))
+        let good = match inverse {
+            None => f[17] == "n",
+            Some(m) => {
+                let mut all = f[17] != "n"
+                for i in 0u64 .. 16 {
+                    all = all && within(entry(m, i), f[17 + i], f[33])
+                }
+                all
+            },
+        }
+        if !good {
+            return Error(string.from(line))
+        }
+    }
+    Ok(())
+}
+
+fn nan_box() -> Aabb {
+    let nan = INFINITY - INFINITY
+    Aabb(min: vec3.splat(nan), max: vec3.splat(nan))
+}
+
+fn row_of_boxes(n: u64, scale: f32) -> List[BvhItem] {
+    let mut items: List[BvhItem] = list.new()
+    for i in 0u64 .. n {
+        let x: f32 = float.from_int(i)
+        let lo = vec3.new(x * 2.0f32 * scale, 0.0f32, 0.0f32)
+        let hi = vec3.new((x * 2.0f32 + 1.0f32) * scale, scale, scale)
+        list.push(mut items, BvhItem(id: int.narrow(i), bounds: query.aabb_new(lo, hi)))
+    }
+    items
+}
+
+fn row_finds_all(items: List[BvhItem], scale: f32) -> Result[(), String] {
+    let tree = bvh.build(items)
+    for i in 0u64 .. 20 {
+        let x: f32 = float.from_int(i)
+        let o = vec3.new((x * 2.0f32 + 0.5f32) * scale, 0.5f32 * scale, -scale)
+        let hit = bvh.query_ray_closest(tree, query.ray_new(o, vec3.unit_z()), 0.0f32, INFINITY)
+        match hit {
+            Some(h) => if h.id != int.narrow(i) {
+                return Error("ray \(i) hit \(h.id)")
+            },
+            None => return Error("ray \(i) missed"),
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn hostile_boxes_hide_nothing_in_the_bvh() -> Result[(), String] {
+    let mut with_nan = row_of_boxes(20, 1.0f32)
+    list.push(mut with_nan, BvhItem(id: 99, bounds: nan_box()))
+    row_finds_all(with_nan, 1.0f32)?
+    let mut with_ground = row_of_boxes(20, 1.0f32)
+    let lo = vec3.splat(NEG_INFINITY)
+    let hi = vec3.new(INFINITY, -1.0f32, INFINITY)
+    list.push(mut with_ground, BvhItem(id: 99, bounds: query.aabb_new(lo, hi)))
+    row_finds_all(with_ground, 1.0f32)?
+    row_finds_all(row_of_boxes(20, 1.0e36f32), 1.0e36f32)?
+    row_finds_all(row_of_boxes(20, 1.0e-38f32), 1.0e-38f32)
+}
+
+@test
+pub fn a_world_sized_box_does_not_visit_every_cell() -> Result[(), String] {
+    let mut g = result.unwrap(grid.new(1.0f32))
+    let world = query.aabb_new(vec3.splat(-5000.0f32), vec3.splat(5000.0f32))
+    grid.insert(mut g, 7, world)
+    grid.insert(mut g, 3, query.aabb_new(vec3.zero(), vec3.one()))
+    let near = grid.query_aabb(g, query.aabb_new(vec3.zero(), vec3.one()))
+    if near != [3u32, 7] {
+        return Error("near query lost an item")
+    }
+    if grid.query_aabb(g, world) != [3u32, 7] {
+        return Error("world query lost an item")
+    }
+    if !grid.remove(mut g, 7) || grid.query_aabb(g, world) != [3u32] {
+        return Error("removal left the box behind")
+    }
+    Ok(())
+}
