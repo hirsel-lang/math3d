@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
     with:
       floors: '{".": 25}'
       required: |-
@@ -46,3 +46,18 @@ jobs:
         hirsel.ai/math3d@1/math3d/frustum_planes_cull_each_side
         hirsel.ai/math3d@1/math3d/grid_refuses_degenerate_cell_sizes
         hirsel.ai/math3d@1/math3d/aabb_overlap_is_closed_and_nan_false
+
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+      - id: store
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
+      - name: Run the laws on Apple silicon
+        env:
+          STORE: ${{ steps.store.outputs.path }}
+        run: hirsel test . --all --frozen --package-store "$STORE" --test-timeout 300 -j 2
