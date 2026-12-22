@@ -22,7 +22,7 @@ All operations follow Hirsel SEM-2 (round-to-nearest-even, explicit `float.mul_a
 
 Queries and `mat4.inverse` work in `f32` products of coordinates. `limits_laws.hirsel`
 checks them against exact rational arithmetic, degenerate shapes included, with
-coordinates scaled by up to 2^20 either way. Far outside that range the products leave
-`f32`: `ray_capsule` misses once coordinates times direction fall below about 2^-70 or
-exceed about 2^60, and `mat4.inverse` returns `None` when the determinant does the same.
+coordinates scaled by up to 2^20 either way. `ray_capsule`, the capsule-box queries and
+`mat4.inverse` are also checked up to 2^100 either way: where `f32` products would leave
+their range, these recompute in `f64`, which is slower. The other queries do not.
 A ray through a capsule of radius zero hits only if every rounding falls its way.

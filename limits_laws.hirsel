@@ -88,6 +88,14 @@ pub fn ray_capsule_matches_exact_rationals() -> Result[(), String] {
     Ok(())
 }
 
+/// `tolerance` bounds the squared distance, so its square root bounds the depth.
+fn contact_agrees(h: CapsuleAabbHit, radius: f32, d2: f64, tolerance: f64) -> bool {
+    let n = h.normal
+    let length: f64 = float.widen(vec3.length_squared(n))
+    let off = (float.widen(h.depth) : f64) - (float.widen(radius) - float.sqrt(d2))
+    float.le(off * off, tolerance) && float.le(float.abs(length - 1.0), 1.0e-5)
+}
+
 @test
 pub fn capsule_box_distance_matches_exact_rationals() -> Result[(), String] {
     for line in split_text(capsule_boxes(), b'\n') {
@@ -96,9 +104,18 @@ pub fn capsule_box_distance_matches_exact_rationals() -> Result[(), String] {
         let box = query.aabb_new(point_at(f, 8), point_at(f, 11))
         let d2 = query.capsule_aabb_distance_squared(capsule, box)
         let touches = query.capsule_aabb(capsule, box)
-        let contact = option.is_some(query.capsule_aabb_contact(capsule, box))
+        let contact = match query.capsule_aabb_contact(capsule, box) {
+            None => false,
+            Some(h) => {
+                if !contact_agrees(h, capsule.radius, exact(f[14]), exact(f[15])) {
+                    return Error("contact normal or depth \(h.depth) \(line)")
+                }
+                true
+            },
+        }
         let agrees = f[16] == "x" || touches == (f[16] == "1")
-        if !within(d2, f[14], f[15]) || !agrees || contact != touches {
+        let close = within(d2, f[14], f[15]) || float.eq(d2, float.narrow(exact(f[14])))
+        if !close || !agrees || contact != touches {
             return Error("got \(d2) \(touches) \(contact) \(line)")
         }
     }
@@ -226,6 +243,29 @@ pub fn a_world_sized_box_does_not_visit_every_cell() -> Result[(), String] {
     }
     if grid.query_aabb(g, world) != [3u32, 7] {
         return Error("world query lost an item")
+    }
+    let everywhere = query.aabb_new(vec3.splat(NEG_INFINITY), vec3.splat(INFINITY))
+    let right_half = query.aabb_new(
+        vec3.new(2.0f32, NEG_INFINITY, NEG_INFINITY),
+        vec3.splat(INFINITY),
+    )
+    if grid.query_aabb(g, everywhere) != [3u32, 7] || grid.query_aabb(g, right_half) != [7u32] {
+        return Error("infinite query lost an item or found one outside it")
+    }
+    grid.insert(mut g, 9, everywhere)
+    grid.insert(mut g, 11, nan_box())
+    if grid.query_aabb(g, everywhere) != [3u32, 7, 9]
+        || grid.query_aabb(g, query.aabb_new(vec3.splat(8000.0f32), vec3.splat(8001.0f32)))
+            != [9u32] {
+        return Error("an infinite item was lost or a NaN one was found")
+    }
+    let half_nan = Aabb(min: vec3.new(INFINITY - INFINITY, 0.0f32, 0.0f32), max: vec3.one())
+    if !list.is_empty(grid.query_aabb(g, nan_box()))
+        || !list.is_empty(grid.query_aabb(g, half_nan)) {
+        return Error("a NaN query found something")
+    }
+    if grid.len(g) != 4 || !grid.remove(mut g, 9) || !grid.remove(mut g, 11) {
+        return Error("an infinite or NaN item could not be removed")
     }
     if !grid.remove(mut g, 7) || grid.query_aabb(g, world) != [3u32] {
         return Error("removal left the box behind")

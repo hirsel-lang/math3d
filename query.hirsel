@@ -186,20 +186,21 @@ pub fn point_aabb_closest(p: math3d.Vec3, box: math3d.Aabb) -> math3d.Vec3 noall
     vec3.clamp(p, box.min, box.max)
 }
 
+/// `oc` is the ray origin from the center, `a` is `dot(ray.dir, ray.dir)`.
 fn ray_sphere_closest(
     ray: math3d.Ray,
-    center: math3d.Vec3,
+    oc: math3d.Vec3,
+    oc_sq: f32,
+    a: f32,
     radius: f32,
     t_min: f32,
     t_max: f32,
 ) -> Option[f32] noalloc {
-    let oc = vec3.sub(ray.origin, center)
-    let a = vec3.dot(ray.dir, ray.dir)
     if !float.gt(a, 0.0f32) {
         return None
     }
     let b_half = vec3.dot(oc, ray.dir)
-    let c = float.mul_add(-radius, radius, vec3.dot(oc, oc))
+    let c = float.mul_add(-radius, radius, oc_sq)
     let disc = float.mul_add(b_half, b_half, -(a * c))
     if !float.ge(disc, 0.0f32) {
         return None
@@ -231,6 +232,11 @@ fn pick_smaller_t(best: Option[f32], cand: Option[f32]) -> Option[f32] noalloc {
 /// Ray-capsule intersection returning the smallest hit parameter `t` in `[t_min, t_max]`.
 ///
 /// If `ray_at(ray, t_min)` is already inside or on the capsule, returns `Some(t_min)`.
+/// Returns `None` for a non-finite ray or capsule, and for a hit whose `t` does not fit in `f32`.
+///
+/// Coordinates, radius and direction may have any finite size: where their `f32` products would
+/// overflow or underflow, the test runs in `f64`. A radius below about `2^-17` of the distance
+/// from the ray origin to the capsule is lost in rounding.
 pub fn ray_capsule(
     ray: math3d.Ray,
     capsule: math3d.Capsule,
@@ -240,6 +246,33 @@ pub fn ray_capsule(
     if !float.le(t_min, t_max) || !float.ge(capsule.radius, 0.0f32) {
         return None
     }
+    let r2 = capsule.radius * capsule.radius
+    let dir_sq = vec3.dot(ray.dir, ray.dir)
+    let ao = vec3.sub(ray.origin, capsule.a)
+    let ao_sq = vec3.dot(ao, ao)
+    let bo = vec3.sub(ray.origin, capsule.b)
+    let bo_sq = vec3.dot(bo, bo)
+    let ab = vec3.sub(capsule.b, capsule.a)
+    let ab_sq = vec3.length_squared(ab)
+    let single = RayCapsule(
+        r2: r2,
+        dir_sq: dir_sq,
+        ao: ao,
+        ao_sq: ao_sq,
+        bo: bo,
+        bo_sq: bo_sq,
+        ab: ab,
+        ab_sq: ab_sq,
+    )
+    if float.ge(dir_sq, MIN_SQUARE)
+        && float.le(dir_sq, MAX_SQUARE)
+        && float.le(r2, MAX_SQUARE)
+        && float.le(ao_sq, MAX_SQUARE)
+        && float.le(bo_sq, MAX_SQUARE)
+        && (float.ge(r2, MIN_SQUARE) || float.ge(ao_sq, MIN_SQUARE))
+        && (float.ge(ab_sq, MIN_AXIS_SQUARE) || float.eq(ab_sq, 0.0f32)) {
+        return ray_capsule_single(ray, capsule, single, t_min, t_max)
+    }
     if !vec3.is_finite(ray.origin)
         || !vec3.is_finite(ray.dir)
         || !vec3.is_finite(capsule.a)
@@ -247,20 +280,58 @@ pub fn ray_capsule(
         || !std.float.is_finite(capsule.radius) {
         return None
     }
-    let r2 = capsule.radius * capsule.radius
+    ray_capsule_wide(
+        ray,
+        capsule,
+        ray_capsule_single(ray, capsule, single, t_min, t_max),
+        t_min,
+        t_max,
+    )
+}
+
+/// Squared lengths in this range keep every `f32` product of the ray-capsule test in range.
+const MIN_SQUARE: f32 = 8.673617379884035e-19f32 // 2^-60
+
+const MAX_SQUARE: f32 = 1152921504606846976.0f32 // 2^60
+
+/// A shorter axis has a squared length too coarse to normalize by.
+const MIN_AXIS_SQUARE: f32 = 7.888609052210118e-31f32 // 2^-100
+
+type RayCapsule {
+    r2: f32,
+    dir_sq: f32,
+    ao: math3d.Vec3,
+    ao_sq: f32,
+    bo: math3d.Vec3,
+    bo_sq: f32,
+    ab: math3d.Vec3,
+    ab_sq: f32
+}
+
+fn ray_capsule_single(
+    ray: math3d.Ray,
+    capsule: math3d.Capsule,
+    k: RayCapsule,
+    t_min: f32,
+    t_max: f32,
+) -> Option[f32] noalloc {
+    let r2 = k.r2
+    let ab = k.ab
+    let ab_len_sq = k.ab_sq
     let start_p = ray_at(ray, t_min)
     let start_c = point_segment_closest(start_p, capsule.a, capsule.b)
     if float.le(vec3.distance_squared(start_p, start_c), r2) {
         return Some(t_min)
     }
-    let mut best = ray_sphere_closest(ray, capsule.a, capsule.radius, t_min, t_max)
-    best = pick_smaller_t(best, ray_sphere_closest(ray, capsule.b, capsule.radius, t_min, t_max))
-    let ab = vec3.sub(capsule.b, capsule.a)
-    let ab_len_sq = vec3.length_squared(ab)
+    let mut best = ray_sphere_closest(ray, k.ao, k.ao_sq, k.dir_sq, capsule.radius, t_min, t_max)
+    best = pick_smaller_t(
+        best,
+        ray_sphere_closest(ray, k.bo, k.bo_sq, k.dir_sq, capsule.radius, t_min, t_max),
+    )
     if float.gt(ab_len_sq, 0.0f32) {
         let ab_len = float.sqrt(ab_len_sq)
         let u = vec3.new(ab.x / ab_len, ab.y / ab_len, ab.z / ab_len)
-        let ao = vec3.sub(ray.origin, capsule.a)
+        let ao = k.ao
         let d_proj = vec3.dot(ray.dir, u)
         let ao_proj = vec3.dot(ao, u)
         let d_perp = vec3.new(
@@ -298,6 +369,187 @@ pub fn ray_capsule(
         }
     }
     best
+}
+
+type Wide = Inline[f64, 3]
+
+const WIDE_INFINITY: f64 = std.float.INFINITY
+
+/// More than `f32` rounding moves a point, relative to the largest coordinate.
+const ROUNDING: f64 = 7.62939453125e-6 // 2^-17
+
+const SMALLEST: f64 = 1.401298464324817e-45 // The least positive f32.
+
+fn wide(v: math3d.Vec3) -> Wide noalloc {
+    [float.widen(v.x), float.widen(v.y), float.widen(v.z)]
+}
+
+fn wide_sub(a: Wide, b: Wide) -> Wide noalloc {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn wide_scale(a: Wide, s: f64) -> Wide noalloc {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn wide_dot(a: Wide, b: Wide) -> f64 noalloc {
+    float.mul_add(a[0], b[0], float.mul_add(a[1], b[1], a[2] * b[2]))
+}
+
+fn wide_at(a: Wide, d: Wide, t: f64) -> Wide noalloc {
+    [float.mul_add(d[0], t, a[0]), float.mul_add(d[1], t, a[1]), float.mul_add(d[2], t, a[2])]
+}
+
+fn wide_largest(a: Wide) -> f64 noalloc {
+    std.float.max(std.float.max(float.abs(a[0]), float.abs(a[1])), float.abs(a[2]))
+}
+
+/// The power of two at or below positive `x`, or 1 for zero.
+fn power_below(x: f64) -> f64 noalloc {
+    if float.eq(x, 0.0) {
+        1.0
+    } else {
+        float.from_bits64(float.to_bits64(x) & 0x7ff0000000000000)
+    }
+}
+
+/// A ray and capsule relative to the capsule's `a`, with lengths and direction scaled near 1.
+/// `unit` turns a scaled ray parameter back into the caller's.
+type WideRay {
+    ao: Wide,
+    dir: Wide,
+    ab: Wide,
+    unit: f64,
+    t_min: f32,
+    t_max: f32
+}
+
+/// The first root of `a t^2 + 2 b t + c` in the ray's interval whose point projects onto the
+/// axis: `0 <= at + t * per <= end`. Infinite if there is none.
+fn first_root(ray: WideRay, a: f64, b: f64, c: f64, at: f64, per: f64, end: f64) -> f64 noalloc {
+    let disc = float.mul_add(b, b, -(a * c))
+    if !float.gt(a, 0.0) || !float.ge(disc, 0.0) {
+        return WIDE_INFINITY
+    }
+    let s = float.sqrt(disc)
+    for root in [(-b - s) / a, (-b + s) / a] {
+        let t = root * ray.unit
+        let h = float.mul_add(root, per, at)
+        if float.ge(t, float.widen(ray.t_min))
+            && float.le(t, float.widen(ray.t_max))
+            && float.ge(h, 0.0)
+            && float.le(h, end) {
+            return t
+        }
+    }
+    WIDE_INFINITY
+}
+
+/// Whether the ray at the caller's parameter `t` is within `radius` of the axis.
+fn within(ray: WideRay, t: f64, radius: f64) -> bool noalloc {
+    let r2 = radius * radius
+    let bb = wide_dot(ray.ab, ray.ab)
+    let p = wide_at(ray.ao, ray.dir, t / ray.unit)
+    let along = wide_dot(p, ray.ab)
+    if float.le(along, 0.0) {
+        float.le(wide_dot(p, p), r2)
+    } else if float.ge(along, bb) {
+        let past = wide_sub(p, ray.ab)
+        float.le(wide_dot(past, past), r2)
+    } else {
+        float.le(float.mul_add(wide_dot(p, p), bb, -(along * along)), r2 * bb)
+    }
+}
+
+/// Where the ray enters a capsule of scaled `radius`. Infinite if it misses.
+fn wide_entry(ray: WideRay, radius: f64) -> f64 noalloc {
+    let r2 = radius * radius
+    let bb = wide_dot(ray.ab, ray.ab)
+    if within(ray, float.widen(ray.t_min), radius) {
+        return float.widen(ray.t_min)
+    }
+    let dd = wide_dot(ray.dir, ray.dir)
+    let bo = wide_sub(ray.ao, ray.ab)
+    let ao_dir = wide_dot(ray.ao, ray.dir)
+    let ao_c = wide_dot(ray.ao, ray.ao) - r2
+    let bo_c = wide_dot(bo, bo) - r2
+    let near_a = first_root(ray, dd, ao_dir, ao_c, 0.0, 0.0, 0.0)
+    let near_b = first_root(ray, dd, wide_dot(bo, ray.dir), bo_c, 0.0, 0.0, 0.0)
+    let dir_ab = wide_dot(ray.dir, ray.ab)
+    let ao_ab = wide_dot(ray.ao, ray.ab)
+    let side = first_root(
+        ray,
+        float.mul_add(dd, bb, -(dir_ab * dir_ab)),
+        float.mul_add(bb, ao_dir, -(dir_ab * ao_ab)),
+        float.mul_add(bb, ao_c, -(ao_ab * ao_ab)),
+        ao_ab,
+        dir_ab,
+        bb,
+    )
+    std.float.min(side, std.float.min(near_a, near_b))
+}
+
+/// Keeps `single` unless it is off by more than `f32` rounding explains, because callers replay
+/// simulations from its bits. A ray enters a fatter capsule sooner, so an answer moved only by
+/// rounding lies between those of a slightly fatter and a slightly thinner one.
+fn ray_capsule_wide(
+    ray: math3d.Ray,
+    capsule: math3d.Capsule,
+    single: Option[f32],
+    t_min: f32,
+    t_max: f32,
+) -> Option[f32] noalloc {
+    let ao = wide_sub(wide(ray.origin), wide(capsule.a))
+    let ab = wide_sub(wide(capsule.b), wide(capsule.a))
+    let dir = wide(ray.dir)
+    let radius: f64 = float.widen(capsule.radius)
+    let reach = std.float.max(radius, std.float.max(wide_largest(ao), wide_largest(ab)))
+    let length = power_below(reach)
+    let speed = power_below(wide_largest(dir))
+    let scaled = WideRay(
+        ao: wide_scale(ao, 1.0 / length),
+        dir: wide_scale(dir, 1.0 / speed),
+        ab: wide_scale(ab, 1.0 / length),
+        unit: length / speed,
+        t_min: t_min,
+        t_max: t_max,
+    )
+    let r = radius / length
+    let blur = ROUNDING * reach / length
+    let entry = wide_entry(scaled, r)
+    let soonest = wide_entry(scaled, r + blur)
+    let latest = if float.gt(r, blur) {
+        wide_entry(scaled, r - blur)
+    } else {
+        WIDE_INFINITY
+    }
+    let right = match single {
+        None => !std.float.is_finite(latest),
+        Some(t) => {
+            let old: f64 = float.widen(t)
+            let crossing = if float.gt(wide_largest(dir), 0.0) {
+                reach / wide_largest(dir)
+            } else {
+                0.0
+            }
+            let slack = float.mul_add(ROUNDING, crossing + float.abs(old), SMALLEST)
+            // Only a graze loses its hit to a thinner capsule. There any point this near will do.
+            let in_time = if std.float.is_finite(latest) {
+                float.le(old, latest + slack)
+            } else {
+                float.le(old, soonest + slack) || within(scaled, old, r + 2.0 * blur)
+            }
+            float.ge(old, soonest - slack) && in_time
+        },
+    }
+    if right {
+        return single
+    }
+    if std.float.is_finite(entry) {
+        Some(float.narrow(entry))
+    } else {
+        None
+    }
 }
 
 fn eval_segment(a: math3d.Vec3, d: math3d.Vec3, t: f32) -> math3d.Vec3 noalloc {
@@ -353,6 +605,10 @@ fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 
     while idx + 1 < count {
         let u = knots[idx]
         let v = knots[idx + 1]
+        idx += 1
+        if float.eq(v, u) {
+            continue
+        }
         if float.gt(v, u) {
             let mid = float.mul_add(0.5f32, v, 0.5f32 * u)
             let pm = eval_segment(a, d, mid)
@@ -397,30 +653,194 @@ fn segment_aabb_best_t(a: math3d.Vec3, b: math3d.Vec3, box: math3d.Aabb) -> f32 
             best_d2 = dv2
             best_t = v
         }
-        idx += 1
     }
     best_t
 }
 
-/// Exact squared distance between capsule segment `[a, b]` and AABB `box`,
-/// computed by closed-form piecewise-quadratic minimization across the up to 6
-/// axis-slab breakpoints.
-pub fn capsule_aabb_distance_squared(capsule: math3d.Capsule, box: math3d.Aabb) -> f32 noalloc {
-    let t = segment_aabb_best_t(capsule.a, capsule.b, box)
-    let p = eval_segment(capsule.a, vec3.sub(capsule.b, capsule.a), t)
-    vec3.distance_squared(p, point_aabb_closest(p, box))
+/// The nearest points of a capsule's segment and a box, and their squared distance.
+type Nearest {
+    on_segment: math3d.Vec3,
+    on_box: math3d.Vec3,
+    diff: math3d.Vec3,
+    d2: f32
 }
 
-/// Returns `true` when `capsule` intersects or touches `box`.
+fn nearest_single(capsule: math3d.Capsule, box: math3d.Aabb) -> Nearest noalloc {
+    let t = segment_aabb_best_t(capsule.a, capsule.b, box)
+    let p = eval_segment(capsule.a, vec3.sub(capsule.b, capsule.a), t)
+    let q = point_aabb_closest(p, box)
+    let diff = vec3.sub(p, q)
+    Nearest(on_segment: p, on_box: q, diff: diff, d2: vec3.length_squared(diff))
+}
+
+const MIN_DISTANCE_SQUARED: f32 = 8.271806125530277e-25f32 // 2^-80
+
+const MAX_DISTANCE_SQUARED: f32 = 1208925819614629174706176.0f32 // 2^80
+
+/// Whether `f32` products can have cost `n` no more than ordinary rounding. A product that
+/// overflowed on the way leaves a distance above the range, one that underflowed a distance
+/// below it. Zero is trustworthy only if the points really coincide.
+fn in_single_range(n: Nearest) -> bool noalloc {
+    if float.ge(n.d2, MIN_DISTANCE_SQUARED) {
+        float.le(n.d2, MAX_DISTANCE_SQUARED)
+    } else {
+        float.eq(n.diff.x, 0.0f32) && float.eq(n.diff.y, 0.0f32) && float.eq(n.diff.z, 0.0f32)
+    }
+}
+
+/// `margin` is how far `f32` rounding may move a point at these coordinates.
+type WideNearest {
+    on_segment: Wide,
+    on_box: Wide,
+    distance: f64,
+    margin: f64
+}
+
+fn nearest_wide(capsule: math3d.Capsule, box: math3d.Aabb) -> WideNearest noalloc {
+    let a = wide(capsule.a)
+    let d = wide_sub(wide(capsule.b), a)
+    let lo = wide(box.min)
+    let hi = wide(box.max)
+    let mut knots: Inline[f64, 8] = [0.0; 8]
+    knots[1] = 1.0
+    let mut count: u64 = 2
+    for i in 0u64 .. 3 {
+        if !float.eq(d[i], 0.0) {
+            knots[count] = std.float.clamp((lo[i] - a[i]) / d[i], 0.0, 1.0)
+            knots[count + 1] = std.float.clamp((hi[i] - a[i]) / d[i], 0.0, 1.0)
+            count += 2
+        }
+    }
+    for i in 1u64 .. count {
+        let key = knots[i]
+        let mut j = i
+        while j > 0 && float.gt(knots[j - 1], key) {
+            knots[j] = knots[j - 1]
+            j -= 1
+        }
+        knots[j] = key
+    }
+    let mut best = wide_gap(a, d, lo, hi, 0.0)
+    let mut best_t: f64 = 0.0
+    for i in 1u64 .. count {
+        let u = knots[i - 1]
+        let v = knots[i]
+        let mid = wide_at(a, d, 0.5 * u + 0.5 * v)
+        let mut qa: f64 = 0.0
+        let mut qb: f64 = 0.0
+        for k in 0u64 .. 3 {
+            if float.lt(mid[k], lo[k]) {
+                qa = float.mul_add(d[k], d[k], qa)
+                qb = float.mul_add(a[k] - lo[k], d[k], qb)
+            } else if float.gt(mid[k], hi[k]) {
+                qa = float.mul_add(d[k], d[k], qa)
+                qb = float.mul_add(a[k] - hi[k], d[k], qb)
+            }
+        }
+        let turn = if float.gt(qa, 0.0) && float.gt(v, u) {
+            std.float.clamp(-qb / qa, u, v)
+        } else {
+            u
+        }
+        for t in [turn, v] {
+            let gap = wide_gap(a, d, lo, hi, t)
+            if float.lt(gap, best) {
+                best = gap
+                best_t = t
+            }
+        }
+    }
+    let p = wide_at(a, d, best_t)
+    let coordinates = std.float.max(
+        std.float.max(wide_largest(a), wide_largest(wide(capsule.b))),
+        std.float.max(wide_largest(lo), wide_largest(hi)),
+    )
+    WideNearest(
+        on_segment: p,
+        on_box: wide_onto_box(p, lo, hi),
+        distance: float.sqrt(best),
+        margin: float.mul_add(ROUNDING, coordinates, 2.0 * SMALLEST),
+    )
+}
+
+fn wide_onto_box(p: Wide, lo: Wide, hi: Wide) -> Wide noalloc {
+    let mut q = p
+    for i in 0u64 .. 3 {
+        q[i] = std.float.min(std.float.max(p[i], lo[i]), hi[i])
+    }
+    q
+}
+
+fn wide_gap(a: Wide, d: Wide, lo: Wide, hi: Wide, t: f64) -> f64 noalloc {
+    let p = wide_at(a, d, t)
+    let gap = wide_sub(p, wide_onto_box(p, lo, hi))
+    wide_dot(gap, gap)
+}
+
+fn narrow3(a: Wide) -> math3d.Vec3 noalloc {
+    vec3.new(float.narrow(a[0]), float.narrow(a[1]), float.narrow(a[2]))
+}
+
+fn distance_squared_wide(capsule: math3d.Capsule, box: math3d.Aabb, single: f32) -> f32 noalloc {
+    let w = nearest_wide(capsule, box)
+    // f64 rounding may leave a gap between touching shapes whose square is still large.
+    let want = if float.gt(w.distance, 1.1641532182693481e-10 * w.margin) {
+        w.distance * w.distance
+    } else {
+        0.0
+    }
+    let error = float.abs((float.widen(single) : f64) - want)
+    if std.float.is_finite(w.margin)
+        && float.gt(error, w.margin * (2.0 * w.distance + w.margin) + SMALLEST) {
+        float.narrow(want)
+    } else {
+        single
+    }
+}
+
+/// Keeps the `f32` verdict `single` unless the shapes clear each other, or overlap, by more
+/// than `f32` rounding explains.
+fn touches_wide(w: WideNearest, radius: f32, single: bool) -> bool noalloc {
+    let r: f64 = float.widen(radius)
+    if float.lt(w.distance, r - w.margin) {
+        true
+    } else if float.gt(w.distance, r + w.margin) {
+        false
+    } else {
+        single
+    }
+}
+
+/// Squared distance between capsule segment `[a, b]` and AABB `box`, computed by closed-form
+/// piecewise-quadratic minimization across the up to 6 axis-slab breakpoints.
+///
+/// Coordinates may have any finite size: where their `f32` products would overflow or
+/// underflow, the minimization runs in `f64`. The result itself is a square, so a distance
+/// below about `2^-75` still gives zero and one above about `2^64` gives infinity.
+pub fn capsule_aabb_distance_squared(capsule: math3d.Capsule, box: math3d.Aabb) -> f32 noalloc {
+    let n = nearest_single(capsule, box)
+    if in_single_range(n) {
+        n.d2
+    } else {
+        distance_squared_wide(capsule, box, n.d2)
+    }
+}
+
+/// Returns `true` when `capsule` intersects or touches `box`, at any finite scale.
 pub fn capsule_aabb(capsule: math3d.Capsule, box: math3d.Aabb) -> bool noalloc {
     if !float.ge(capsule.radius, 0.0f32) || !aabb_ordered(box.min, box.max) {
         return false
     }
-    let d2 = capsule_aabb_distance_squared(capsule, box)
-    float.le(d2, capsule.radius * capsule.radius)
+    let n = nearest_single(capsule, box)
+    let touches = float.le(n.d2, capsule.radius * capsule.radius)
+    if in_single_range(n) {
+        touches
+    } else {
+        touches_wide(nearest_wide(capsule, box), capsule.radius, touches)
+    }
 }
 
-/// Returns closest-point contact details if `capsule` intersects `box`.
+/// Returns closest-point contact details if `capsule` intersects `box`, at any finite scale.
 pub fn capsule_aabb_contact(
     capsule: math3d.Capsule,
     box: math3d.Aabb,
@@ -428,25 +848,74 @@ pub fn capsule_aabb_contact(
     if !float.ge(capsule.radius, 0.0f32) || !aabb_ordered(box.min, box.max) {
         return None
     }
-    let t = segment_aabb_best_t(capsule.a, capsule.b, box)
-    let p_cap = eval_segment(capsule.a, vec3.sub(capsule.b, capsule.a), t)
-    let p_box = point_aabb_closest(p_cap, box)
-    let diff = vec3.sub(p_cap, p_box)
-    let d2 = vec3.length_squared(diff)
-    if !float.le(d2, capsule.radius * capsule.radius) {
+    let n = nearest_single(capsule, box)
+    let touches = float.le(n.d2, capsule.radius * capsule.radius)
+    let trusted = in_single_range(n)
+    if trusted && !touches {
         return None
     }
-    let dist = float.sqrt(d2)
+    let dist = float.sqrt(n.d2)
     let normal = if float.gt(dist, 0.0f32) {
-        vec3.new(diff.x / dist, diff.y / dist, diff.z / dist)
+        vec3.new(n.diff.x / dist, n.diff.y / dist, n.diff.z / dist)
     } else {
         vec3.unit_y()
     }
-    Some(math3d.CapsuleAabbHit(
-        point_capsule: p_cap,
-        point_aabb: p_box,
+    let single = math3d.CapsuleAabbHit(
+        point_capsule: n.on_segment,
+        point_aabb: n.on_box,
         normal: normal,
         depth: capsule.radius - dist,
+    )
+    if trusted {
+        Some(single)
+    } else {
+        contact_wide(capsule, box, single, touches)
+    }
+}
+
+fn contact_wide(
+    capsule: math3d.Capsule,
+    box: math3d.Aabb,
+    single: math3d.CapsuleAabbHit,
+    touches: bool,
+) -> Option[math3d.CapsuleAabbHit] noalloc {
+    let w = nearest_wide(capsule, box)
+    if !touches_wide(w, capsule.radius, touches) {
+        return None
+    }
+    let depth = (float.widen(capsule.radius) : f64) - w.distance
+    let depth_margin = float.mul_add(ROUNDING, float.widen(capsule.radius), w.margin)
+    let normal = if float.gt(w.distance, 0.0) {
+        wide_scale(wide_sub(w.on_segment, w.on_box), 1.0 / w.distance)
+    } else {
+        wide(vec3.unit_y())
+    }
+    // The nearest points need not be unique, so judge the f32 contact by its own gap.
+    let gap = wide_sub(wide(single.point_capsule), wide(single.point_aabb))
+    let length = float.sqrt(wide_dot(gap, gap))
+    let facing = wide(single.normal)
+    let turned = wide_sub(wide_scale(facing, length), gap)
+    let stretched = float.abs(wide_dot(facing, facing) - 1.0)
+    if touches
+        && (
+            !std.float.is_finite(w.margin)
+                || (
+                    float.le(float.abs(length - w.distance), w.margin)
+                        && float.le(wide_largest(turned), w.margin)
+                        && float.le(stretched, 2.0 * ROUNDING)
+                        && float.le(
+                            float.abs((float.widen(single.depth) : f64) - depth),
+                            depth_margin,
+                        )
+                )
+        ) {
+        return Some(single)
+    }
+    Some(math3d.CapsuleAabbHit(
+        point_capsule: narrow3(w.on_segment),
+        point_aabb: narrow3(w.on_box),
+        normal: narrow3(normal),
+        depth: float.narrow(depth),
     ))
 }
 

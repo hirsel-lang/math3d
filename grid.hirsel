@@ -164,7 +164,8 @@ pub fn remove(mut grid: SpatialGrid, id: u32) -> bool {
     }
 }
 
-/// Inserts or updates `id` with axis-aligned `bounds`.
+/// Inserts or updates `id` with axis-aligned `bounds`, which may be infinite.
+/// An `id` stored with a NaN bound counts in `len` and `contains`, but no query returns it.
 pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
     let _ = remove(mut grid, id)
     map.insert(mut grid.entries, id, bounds)
@@ -197,12 +198,13 @@ pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
 }
 
 /// Returns all IDs whose stored AABB overlaps `box`, deduplicated and sorted in ascending `id` order.
+///
+/// Infinite bounds are ordinary bounds: a box infinite on every axis returns every ID whose
+/// bounds hold no NaN. A `box` with any NaN bound overlaps nothing. No query visits more
+/// cells than the grid has entries, however large `box` is.
 pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
     let mut candidates: List[u32] = list.new()
     if map.len(grid.entries) == 0 {
-        return candidates
-    }
-    if !vec3.is_finite(box.min) || !vec3.is_finite(box.max) {
         return candidates
     }
     if !float.le(box.min.x, box.max.x)

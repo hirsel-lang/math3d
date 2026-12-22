@@ -248,47 +248,202 @@ pub fn transform_directions(m: math3d.Mat4, dirs: List[math3d.Vec3]) -> List[mat
     out
 }
 
-/// Signed 3x3 cofactors of three 4D columns using `float.mul_add` for each 2x2 minor.
-fn cofactors3(a: math3d.Vec4, b: math3d.Vec4, c: math3d.Vec4) -> math3d.Vec4 noalloc {
-    let xy = float.mul_add(b.x, c.y, -(b.y * c.x))
-    let xz = float.mul_add(b.x, c.z, -(b.z * c.x))
-    let xw = float.mul_add(b.x, c.w, -(b.w * c.x))
-    let yz = float.mul_add(b.y, c.z, -(b.z * c.y))
-    let yw = float.mul_add(b.y, c.w, -(b.w * c.y))
-    let zw = float.mul_add(b.z, c.w, -(b.w * c.z))
-    let cx = float.mul_add(a.y, zw, float.mul_add(-a.z, yw, a.w * yz))
-    let cy = float.mul_add(-a.x, zw, float.mul_add(a.z, xw, -(a.w * xz)))
-    let cz = float.mul_add(a.x, yw, float.mul_add(-a.y, xw, a.w * xy))
-    let cw = float.mul_add(-a.x, yz, float.mul_add(a.y, xz, -(a.z * xy)))
+/// The 2x2 minors of two columns, named by the rows they keep.
+type Minors {
+    xy: f32,
+    xz: f32,
+    xw: f32,
+    yz: f32,
+    yw: f32,
+    zw: f32
+}
+
+fn minors2(b: math3d.Vec4, c: math3d.Vec4) -> Minors noalloc {
+    Minors(
+        xy: float.mul_add(b.x, c.y, -(b.y * c.x)),
+        xz: float.mul_add(b.x, c.z, -(b.z * c.x)),
+        xw: float.mul_add(b.x, c.w, -(b.w * c.x)),
+        yz: float.mul_add(b.y, c.z, -(b.z * c.y)),
+        yw: float.mul_add(b.y, c.w, -(b.w * c.y)),
+        zw: float.mul_add(b.z, c.w, -(b.w * c.z)),
+    )
+}
+
+/// Signed 3x3 cofactors of column `a` and the two columns behind `m`.
+fn cofactors3(a: math3d.Vec4, m: Minors) -> math3d.Vec4 noalloc {
+    let cx = float.mul_add(a.y, m.zw, float.mul_add(-a.z, m.yw, a.w * m.yz))
+    let cy = float.mul_add(-a.x, m.zw, float.mul_add(a.z, m.xw, -(a.w * m.xz)))
+    let cz = float.mul_add(a.x, m.yw, float.mul_add(-a.y, m.xw, a.w * m.xy))
+    let cw = float.mul_add(-a.x, m.yz, float.mul_add(a.y, m.xz, -(a.z * m.xy)))
     vec4.new(cx, cy, cz, cw)
 }
 
+/// Computed in `f32`, so it overflows, or underflows to zero, with the fourth power of the entries.
 pub fn determinant(m: math3d.Mat4) -> f32 noalloc {
-    let c0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
+    let c0 = cofactors3(simd_to_vec4(m.y), minors2(simd_to_vec4(m.z), simd_to_vec4(m.w)))
     vec4.dot(simd_to_vec4(m.x), c0)
 }
 
-/// Exact cofactor inverse of `m`. Returns `None` if `m` is singular or non-finite.
+const MAX_COLUMN_SQUARES: f32 = 4398046511104.0f32 // 2^42
+
+const MIN_DETERMINANT: f32 = 8.673617379884035e-19f32 // 2^-60
+
+const MAX_DETERMINANT: f32 = 1152921504606846976.0f32 // 2^60
+
+/// Whether no `f32` product in the cofactor inverse can overflow or lose an answer to underflow.
+fn in_single_range(m: math3d.Mat4, det: f32) -> bool noalloc {
+    let limit: Simd[f32, 4] = simd.splat(MAX_COLUMN_SQUARES)
+    let squares = simd.add(
+        simd.add(simd.mul(m.x, m.x), simd.mul(m.y, m.y)),
+        simd.add(simd.mul(m.z, m.z), simd.mul(m.w, m.w)),
+    )
+    let size = float.abs(det)
+    float.ge(size, MIN_DETERMINANT)
+        && float.le(size, MAX_DETERMINANT)
+        && simd.bitmask(simd.le(squares, limit)) == 15
+}
+
+/// Cofactor inverse of `m`, for entries of any finite size.
+///
+/// Returns `None` if `m` is singular or non-finite, or if its inverse does not fit in `f32`.
+/// Where `f32` products of the entries would overflow or underflow, the inverse is computed in
+/// `f64`. A matrix within `f32` rounding of a singular one may give `None` or an inexact inverse.
 pub fn inverse(m: math3d.Mat4) -> Option[math3d.Mat4] noalloc {
-    let r0 = cofactors3(simd_to_vec4(m.y), simd_to_vec4(m.z), simd_to_vec4(m.w))
-    let det = vec4.dot(simd_to_vec4(m.x), r0)
-    if float.eq(det, 0.0f32) || !std.float.is_finite(det) {
-        return None
-    }
-    let r1 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.z), simd_to_vec4(m.w)))
-    let r2 = cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.w))
-    let r3 = vec4.neg(cofactors3(simd_to_vec4(m.x), simd_to_vec4(m.y), simd_to_vec4(m.z)))
+    let x = simd_to_vec4(m.x)
+    let y = simd_to_vec4(m.y)
+    let z = simd_to_vec4(m.z)
+    let w = simd_to_vec4(m.w)
+    let zw = minors2(z, w)
+    let r0 = cofactors3(y, zw)
+    let det = vec4.dot(x, r0)
+    let r1 = vec4.neg(cofactors3(x, zw))
+    let r2 = cofactors3(x, minors2(y, w))
+    let r3 = vec4.neg(cofactors3(x, minors2(y, z)))
     let inv_det = 1.0f32 / det
-    if !std.float.is_finite(inv_det) {
-        return None
-    }
-    Some(from_cols(
+    let single = from_cols(
         vec4.new(r0.x * inv_det, r1.x * inv_det, r2.x * inv_det, r3.x * inv_det),
         vec4.new(r0.y * inv_det, r1.y * inv_det, r2.y * inv_det, r3.y * inv_det),
         vec4.new(r0.z * inv_det, r1.z * inv_det, r2.z * inv_det, r3.z * inv_det),
         vec4.new(r0.w * inv_det, r1.w * inv_det, r2.w * inv_det, r3.w * inv_det),
+    )
+    if in_single_range(m, det) {
+        return Some(single)
+    }
+    let invertible = !float.eq(det, 0.0f32)
+        && std.float.is_finite(det)
+        && std.float.is_finite(inv_det)
+    inverse_wide(
+        m,
+        if invertible {
+            Some(single)
+        } else {
+            None
+        },
+    )
+}
+
+fn entries(m: math3d.Mat4) -> Inline[f32, 16] noalloc {
+    let x = simd_to_vec4(m.x)
+    let y = simd_to_vec4(m.y)
+    let z = simd_to_vec4(m.z)
+    let w = simd_to_vec4(m.w)
+    [x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w, z.x, z.y, z.z, z.w, w.x, w.y, w.z, w.w]
+}
+
+/// Products of four `f32` values always fit in `f64`. Keeps `single` wherever it is off by no
+/// more than `f32` rounding explains, because callers replay simulations from its bits.
+fn inverse_wide(m: math3d.Mat4, single: Option[math3d.Mat4]) -> Option[math3d.Mat4] noalloc {
+    let rounding: f64 = 7.62939453125e-6 // 2^-17
+    let s = entries(m)
+    let mut e: Inline[f64, 16] = [0.0; 16]
+    for i in 0u64 .. 16 {
+        if !std.float.is_finite(s[i]) {
+            return None
+        }
+        e[i] = float.widen(s[i])
+    }
+    // Each cofactor, and the sum of its products' magnitudes, which bounds its rounding error.
+    let mut cofactor: Inline[f64, 16] = [0.0; 16]
+    let mut size: Inline[f64, 16] = [0.0; 16]
+    for c in 0u64 .. 4 {
+        for r in 0u64 .. 4 {
+            let c0 = ((c + 1) % 4) * 4
+            let c1 = ((c + 2) % 4) * 4
+            let c2 = ((c + 3) % 4) * 4
+            let r0 = (r + 1) % 4
+            let r1 = (r + 2) % 4
+            let r2 = (r + 3) % 4
+            let mut sum: f64 = 0.0
+            let mut total: f64 = 0.0
+            for k in 0u64 .. 3 {
+                let (p, q, t) = match k {
+                    0 => (r0, r1, r2),
+                    1 => (r1, r2, r0),
+                    _ => (r2, r0, r1),
+                }
+                let a = e[c0 + p]
+                let u = e[c1 + q] * e[c2 + t]
+                let v = e[c1 + t] * e[c2 + q]
+                sum = float.mul_add(a, u - v, sum)
+                total = float.mul_add(float.abs(a), float.abs(u) + float.abs(v), total)
+            }
+            cofactor[c * 4 + r] = if (c + r) % 2 == 0 {
+                sum
+            } else {
+                -sum
+            }
+            size[c * 4 + r] = total
+        }
+    }
+    let mut det: f64 = 0.0
+    let mut det_size: f64 = 0.0
+    for r in 0u64 .. 4 {
+        det = float.mul_add(e[r], cofactor[r], det)
+        det_size = float.mul_add(float.abs(e[r]), size[r], det_size)
+    }
+    let scale = float.abs(det)
+    // Even f64 cannot tell this one from singular.
+    if !float.gt(scale, 8.881784197001252e-16 * det_size) {
+        return None
+    }
+    if !float.gt(scale, rounding * det_size) {
+        return single
+    }
+    let old = match single {
+        Some(v) => entries(v),
+        None => [INFINITE; 16],
+    }
+    let mut out: Inline[f32, 16] = [0.0f32; 16]
+    let mut keep = true
+    let mut fits = true
+    for c in 0u64 .. 4 {
+        for r in 0u64 .. 4 {
+            let want = cofactor[r * 4 + c] / det
+            let error = (size[r * 4 + c] + float.abs(want) * det_size) / scale
+            let got: f64 = float.widen(old[c * 4 + r])
+            keep = keep && float.le(float.abs(got - want), float.mul_add(rounding, error, SMALLEST))
+            let v: f32 = float.narrow(want)
+            fits = fits && std.float.is_finite(v)
+            out[c * 4 + r] = v
+        }
+    }
+    if keep {
+        return single
+    }
+    if !fits {
+        return None
+    }
+    Some(from_cols(
+        vec4.new(out[0], out[1], out[2], out[3]),
+        vec4.new(out[4], out[5], out[6], out[7]),
+        vec4.new(out[8], out[9], out[10], out[11]),
+        vec4.new(out[12], out[13], out[14], out[15]),
     ))
 }
+
+const INFINITE: f32 = std.float.INFINITY_F32
+
+const SMALLEST: f64 = 1.401298464324817e-45 // The least positive f32.
 
 /// Right-handed look-at view matrix (-Z forward, +Y up, +X right).
 pub fn look_at_rh(eye: math3d.Vec3, target: math3d.Vec3, up: math3d.Vec3) -> math3d.Mat4 noalloc {
