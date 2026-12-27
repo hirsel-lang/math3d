@@ -48,6 +48,11 @@ jobs:
         hirsel.ai/math3d@1/math3d/frustum_planes_cull_each_side
         hirsel.ai/math3d@1/math3d/grid_refuses_degenerate_cell_sizes
         hirsel.ai/math3d@1/math3d/aabb_overlap_is_closed_and_nan_false
+        hirsel.ai/math3d@1/math3d/skeleton_build_requires_parents_first
+        hirsel.ai/math3d@1/math3d/skeleton_ranges_match_ozz_expected_models
+        hirsel.ai/math3d@1/math3d/skeleton_rig_instances_pack_hand_derived_affine_rows
+        hirsel.ai/math3d@1/math3d/occlusion_hides_no_side_that_a_pixel_ray_reaches
+        hirsel.ai/math3d@1/math3d/occlusion_wall_hides_only_what_is_wholly_behind_it
 
   macos:
     runs-on: macos-26
