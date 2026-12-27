@@ -769,6 +769,9 @@ fn set_up_edge(
         at + 4 * EDGE_TILE_DELTA,
         simd.wrapping_sub(step ^ slope_back, slope_back),
     )
+    turn_rows(mut b, at + 4 * EDGE_EVENTS)
+    turn_rows(mut b, at + 4 * EDGE_REMAINDERS)
+    turn_rows(mut b, at + 4 * EDGE_DELTA)
 }
 
 type Span {
@@ -788,8 +791,6 @@ fn max_zero(v: i32) -> i32 noalloc {
 
 type Walk {
     lane: u64,
-    right: u64,
-    left: u64,
     join: u64,
     joined: bool,
     joins_right: bool,
@@ -799,19 +800,34 @@ type Walk {
 
 const RIGHT: u64 = 0
 
-const THIRD: u64 = 24
+const LEFT: u64 = 24
 
-const LEFT: u64 = 48
+const THIRD: u64 = 48
 
-fn load_edge(mut b: OcclusionBuffer, lane: u64, to: u64) noalloc {
-    let at = 4 * ROW_EDGE + (to / 24) * 4 * EDGE_ROWS + (lane & 3)
-    for k in 0u64 .. 8u64 {
-        b.edges[to + k] = b.setup[at + 4 * k]
-    }
-    inline.set_lanes(mut b.edges, to + 8, (simd.splat(b.setup[at + 4 * EDGE_DELTA]) : I4))
-    inline.set_lanes(mut b.edges, to + 12, (simd.splat(b.setup[at + 4 * EDGE_REST]) : I4))
-    inline.set_lanes(mut b.edges, to + 16, (simd.splat(b.setup[at + 4 * EDGE_HEIGHT]) : I4))
-    inline.set_lanes(mut b.edges, to + 20, (simd.splat(b.setup[at + 4 * EDGE_SIGN]) : I4))
+fn load_edge(mut b: OcclusionBuffer, lane: u64, edge: u64, to: u64) noalloc {
+    let at = 4 * ROW_EDGE + edge * 4 * EDGE_ROWS + 4 * (lane & 3)
+    let steps: I4 = inline.lanes(b.setup, at + 4 * EDGE_DELTA)
+    inline.set_lanes(mut b.edges, to, (inline.lanes(b.setup, at + 4 * EDGE_EVENTS) : I4))
+    inline.set_lanes(mut b.edges, to + 4, (inline.lanes(b.setup, at + 4 * EDGE_REMAINDERS) : I4))
+    inline.set_lanes(mut b.edges, to + 8, simd.shuffle(steps, steps, [0, 0, 0, 0]))
+    inline.set_lanes(mut b.edges, to + 12, simd.shuffle(steps, steps, [1, 1, 1, 1]))
+    inline.set_lanes(mut b.edges, to + 16, simd.shuffle(steps, steps, [2, 2, 2, 2]))
+    inline.set_lanes(mut b.edges, to + 20, simd.shuffle(steps, steps, [3, 3, 3, 3]))
+}
+
+fn turn_rows(mut b: OcclusionBuffer, at: u64) noalloc {
+    let r0: I4 = inline.lanes(b.setup, at)
+    let r1: I4 = inline.lanes(b.setup, at + 4)
+    let r2: I4 = inline.lanes(b.setup, at + 8)
+    let r3: I4 = inline.lanes(b.setup, at + 12)
+    let low = simd.shuffle(r0, r1, [0, 4, 1, 5])
+    let high = simd.shuffle(r0, r1, [2, 6, 3, 7])
+    let low_next = simd.shuffle(r2, r3, [0, 4, 1, 5])
+    let high_next = simd.shuffle(r2, r3, [2, 6, 3, 7])
+    inline.set_lanes(mut b.setup, at, simd.shuffle(low, low_next, [0, 1, 4, 5]))
+    inline.set_lanes(mut b.setup, at + 4, simd.shuffle(low, low_next, [2, 3, 6, 7]))
+    inline.set_lanes(mut b.setup, at + 8, simd.shuffle(high, high_next, [0, 1, 4, 5]))
+    inline.set_lanes(mut b.setup, at + 12, simd.shuffle(high, high_next, [2, 3, 6, 7]))
 }
 
 fn step_edge(mut b: OcclusionBuffer, at: u64) noalloc {
@@ -839,11 +855,10 @@ fn step_edge(mut b: OcclusionBuffer, at: u64) noalloc {
 fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc {
     if !walk.loaded {
         walk.loaded = true
-        load_edge(mut b, walk.lane, RIGHT)
-        load_edge(mut b, walk.lane, LEFT)
-        load_edge(mut b, walk.lane, THIRD)
-        if walk.joined {
-            join_edge(mut walk)
+        load_edge(mut b, walk.lane, if walk.joined && walk.joins_right { 1 } else { 0 }, RIGHT)
+        load_edge(mut b, walk.lane, if walk.joined && !walk.joins_right { 1 } else { 2 }, LEFT)
+        if !walk.joined {
+            load_edge(mut b, walk.lane, 1, THIRD)
         }
     }
     while walk.half < half {
@@ -851,15 +866,15 @@ fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc 
             if walk.half == walk.join {
                 step_edge(mut b, THIRD)
             } else {
-                join_edge(mut walk)
+                join_edge(mut b, mut walk)
             }
         }
-        step_edge(mut b, walk.right)
-        step_edge(mut b, walk.left)
+        step_edge(mut b, RIGHT)
+        step_edge(mut b, LEFT)
         walk.half += 1
     }
-    let mut left: I4 = inline.lanes(b.edges, walk.left)
-    let mut right: I4 = inline.lanes(b.edges, walk.right)
+    let mut left: I4 = inline.lanes(b.edges, LEFT)
+    let mut right: I4 = inline.lanes(b.edges, RIGHT)
     if !walk.joined && half >= walk.join {
         let third: I4 = inline.lanes(b.edges, THIRD)
         if walk.joins_right {
@@ -871,12 +886,15 @@ fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc 
     simd.pack_saturating(left >> 8i32, right >> 8i32)
 }
 
-fn join_edge(mut walk: Walk) noalloc {
+fn join_edge(mut b: OcclusionBuffer, mut walk: Walk) noalloc {
     walk.joined = true
-    if walk.joins_right {
-        walk.right = THIRD
+    let to = if walk.joins_right {
+        RIGHT
     } else {
-        walk.left = THIRD
+        LEFT
+    }
+    for k in 0u64 .. 6u64 {
+        inline.set_lanes(mut b.edges, to + 4 * k, (inline.lanes(b.edges, THIRD + 4 * k) : I4))
     }
 }
 
@@ -960,11 +978,9 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
     let stride = b.tiles_x << 2
     let mut row_at: u64 = int.narrow(start) * 2 * stride + 4 * int.narrow(b.setup[4 * ROW_LEFT + t])
     let end_at = row_at + int.narrow(rows) * 2 * stride
-    let spread_left: B16 = simd.from([0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3])
-    let spread_right: B16 = simd.from([4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7])
-    let ends: B16 = simd.from([8, 8, 8, 8, 16, 16, 16, 16, 24, 24, 24, 24, 32, 32, 32, 32])
+    let ends: B16 = simd.from([8, 8, 8, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16])
     let eight: B16 = simd.splat(8u8)
-    let low: B16 = simd.splat(15u8)
+    let ends_beyond: B16 = simd.from([24, 24, 24, 24, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32])
     let from_edge: B16 = simd.from([255, 127, 63, 31, 15, 7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0])
     let all: U4 = simd.splat(4294967295u32)
     let none: U4 = simd.splat(0u32)
@@ -973,8 +989,6 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
     let mut half: u64 = 0
     let mut walk = Walk(
         lane: t,
-        right: RIGHT,
-        left: LEFT,
         join: if until_join < 0i32 {
             0
         } else {
@@ -1023,18 +1037,17 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
             let from_x: S8 = simd.splat(int.truncate((at - row_at) << 3))
             let here = simd.saturating_sub(edges, from_x)
             let pixels: B16 = simd.pack_saturating(here, here)
-            let from_left = simd.saturating_sub(
-                eight,
-                simd.saturating_sub(ends, simd.swizzle(pixels, spread_left)),
+            let near_side: U4 = simd.cast(
+                simd.swizzle(from_edge, simd.saturating_sub(eight, simd.saturating_sub(ends, pixels))
+                    & simd.splat(15u8)),
             )
-            let from_right = simd.saturating_sub(
-                eight,
-                simd.saturating_sub(ends, simd.swizzle(pixels, spread_right)),
+            let far_side: U4 = simd.cast(
+                simd.swizzle(from_edge, simd.saturating_sub(eight, simd.saturating_sub(ends_beyond, pixels))
+                    & simd.splat(15u8)),
             )
-            let mask: U4 = simd.cast(
-                simd.swizzle(from_edge, from_left & low)
-                    & ~simd.swizzle(from_edge, from_right & low),
-            )
+            let from_left = simd.shuffle(near_side, far_side, [0, 2, 4, 6])
+            let from_right = simd.shuffle(near_side, far_side, [1, 3, 5, 7])
+            let mask = (from_left | from_right) ^ from_right
             let zt = simd.select(simd.gt(z, far), z, far)
             let live = ~(simd.eq(mask, none) | simd.gt(z0, zt))
             if simd.bitmask(live) != 0 {
@@ -1048,7 +1061,7 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
                 let merged = simd.select(discard | (live & simd.gt(z1, zt)), zt, z1)
                 list.set_lanes(mut b.working, at, simd.select(full, nearest, merged))
                 list.set_lanes(mut b.nearest, at, simd.select(full, merged, z0))
-                list.set_lanes(mut b.covered, at, now & ~full)
+                list.set_lanes(mut b.covered, at, now ^ full)
             }
             at += 4
             continue
@@ -1107,12 +1120,13 @@ pub fn test_rect(
     let rounded = simd.add(tiles, whole)
     let over: I4 = simd.cast(simd.gt(simd.sub(rounded, whole), tiles))
     let bits: I4 = simd.cast(simd.to_bits(rounded))
-    let mut corner: Inline[i32, 4] = [0i32; 4]
-    inline.set_lanes(mut corner, 0, simd.wrapping_add(bits, over) & simd.splat(4095i32))
-    let x0: u64 = int.narrow(corner[0])
-    let y0: u64 = int.narrow(corner[1])
-    let x1: u64 = int.narrow(corner[2]) + 1
-    let y1: u64 = int.narrow(corner[3]) + 1
+    let whole_tiles: U4 = simd.cast(simd.wrapping_add(bits, over) & simd.splat(4095i32))
+    let mut corner: Inline[u32, 4] = [0u32; 4]
+    inline.set_lanes(mut corner, 0, whole_tiles)
+    let x0: u64 = int.widen(corner[0])
+    let y0: u64 = int.widen(corner[1])
+    let x1: u64 = int.widen(corner[2]) + 1
+    let y1: u64 = int.widen(corner[3]) + 1
     let depth: F4 = simd.splat(1.0f32 / w)
     for y in y0 .. y1 {
         let mut at = 4 * y * b.tiles_x + x0
