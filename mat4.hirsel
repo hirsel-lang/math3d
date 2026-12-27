@@ -28,12 +28,11 @@ pub fn from_cols(
 }
 
 pub fn identity() -> math3d.Mat4 noalloc {
-    from_cols(
-        vec4.new(1.0f32, 0.0f32, 0.0f32, 0.0f32),
-        vec4.new(0.0f32, 1.0f32, 0.0f32, 0.0f32),
-        vec4.new(0.0f32, 0.0f32, 1.0f32, 0.0f32),
-        vec4.new(0.0f32, 0.0f32, 0.0f32, 1.0f32),
-    )
+    let x: Simd[f32, 4] = simd.from([1.0f32, 0.0f32, 0.0f32, 0.0f32])
+    let y: Simd[f32, 4] = simd.from([0.0f32, 1.0f32, 0.0f32, 0.0f32])
+    let z: Simd[f32, 4] = simd.from([0.0f32, 0.0f32, 1.0f32, 0.0f32])
+    let w: Simd[f32, 4] = simd.from([0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    math3d.Mat4(x: x, y: y, z: z, w: w)
 }
 
 pub fn zero() -> math3d.Mat4 noalloc {
