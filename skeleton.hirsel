@@ -140,7 +140,7 @@ pub fn local_to_model(
     }
     let one: Lane = simd.splat(1.0f32)
     let zero: Lane = simd.splat(0.0f32)
-    let mut local: Inline[f32, 48] = [0.0f32; 48]
+    let mut local: Inline[u32, 48] = [0u32; 48]
     let mut j = joints.from
     while j < joints.to {
         let block = j - j % 4
@@ -180,18 +180,18 @@ pub fn local_to_model(
         let zy = simd.mul(sz2, simd.sub(qyz, qxw))
         let zz = simd.mul(sz, simd.sub(one, simd.add(xxyy, xxyy)))
         // Twelve vectors and the parent's four columns don't fit in the registers together.
-        inline.set_lanes(mut local, 0, xx)
-        inline.set_lanes(mut local, 4, xy)
-        inline.set_lanes(mut local, 8, xz)
-        inline.set_lanes(mut local, 12, yx)
-        inline.set_lanes(mut local, 16, yy)
-        inline.set_lanes(mut local, 20, yz)
-        inline.set_lanes(mut local, 24, zx)
-        inline.set_lanes(mut local, 28, zy)
-        inline.set_lanes(mut local, 32, zz)
-        inline.set_lanes(mut local, 36, tx)
-        inline.set_lanes(mut local, 40, ty)
-        inline.set_lanes(mut local, 44, tz)
+        inline.set_lanes(mut local, 0, simd.to_bits(xx))
+        inline.set_lanes(mut local, 4, simd.to_bits(xy))
+        inline.set_lanes(mut local, 8, simd.to_bits(xz))
+        inline.set_lanes(mut local, 12, simd.to_bits(yx))
+        inline.set_lanes(mut local, 16, simd.to_bits(yy))
+        inline.set_lanes(mut local, 20, simd.to_bits(yz))
+        inline.set_lanes(mut local, 24, simd.to_bits(zx))
+        inline.set_lanes(mut local, 28, simd.to_bits(zy))
+        inline.set_lanes(mut local, 32, simd.to_bits(zz))
+        inline.set_lanes(mut local, 36, simd.to_bits(tx))
+        inline.set_lanes(mut local, 40, simd.to_bits(ty))
+        inline.set_lanes(mut local, 44, simd.to_bits(tz))
         let end = order.min(block + 4, joints.to)
         while j < end {
             let k = j & 3
@@ -204,31 +204,31 @@ pub fn local_to_model(
             let w = simd.mul(zero, a.w)
             let x = simd.add(
                 simd.add(
-                    simd.mul(a.x, simd.splat(local[k])),
-                    simd.mul(a.y, simd.splat(local[k + 4])),
+                    simd.mul(a.x, simd.from_bits((simd.splat(local[k + 0]) : Simd[u32, 4]))),
+                    simd.mul(a.y, simd.from_bits((simd.splat(local[k + 4]) : Simd[u32, 4]))),
                 ),
-                simd.add(simd.mul(a.z, simd.splat(local[k + 8])), w),
+                simd.add(simd.mul(a.z, simd.from_bits((simd.splat(local[k + 8]) : Simd[u32, 4]))), w),
             )
             let y = simd.add(
                 simd.add(
-                    simd.mul(a.x, simd.splat(local[k + 12])),
-                    simd.mul(a.y, simd.splat(local[k + 16])),
+                    simd.mul(a.x, simd.from_bits((simd.splat(local[k + 12]) : Simd[u32, 4]))),
+                    simd.mul(a.y, simd.from_bits((simd.splat(local[k + 16]) : Simd[u32, 4]))),
                 ),
-                simd.add(simd.mul(a.z, simd.splat(local[k + 20])), w),
+                simd.add(simd.mul(a.z, simd.from_bits((simd.splat(local[k + 20]) : Simd[u32, 4]))), w),
             )
             let z = simd.add(
                 simd.add(
-                    simd.mul(a.x, simd.splat(local[k + 24])),
-                    simd.mul(a.y, simd.splat(local[k + 28])),
+                    simd.mul(a.x, simd.from_bits((simd.splat(local[k + 24]) : Simd[u32, 4]))),
+                    simd.mul(a.y, simd.from_bits((simd.splat(local[k + 28]) : Simd[u32, 4]))),
                 ),
-                simd.add(simd.mul(a.z, simd.splat(local[k + 32])), w),
+                simd.add(simd.mul(a.z, simd.from_bits((simd.splat(local[k + 32]) : Simd[u32, 4]))), w),
             )
             let t = simd.add(
                 simd.add(
-                    simd.mul(a.x, simd.splat(local[k + 36])),
-                    simd.mul(a.y, simd.splat(local[k + 40])),
+                    simd.mul(a.x, simd.from_bits((simd.splat(local[k + 36]) : Simd[u32, 4]))),
+                    simd.mul(a.y, simd.from_bits((simd.splat(local[k + 40]) : Simd[u32, 4]))),
                 ),
-                simd.add(simd.mul(a.z, simd.splat(local[k + 44])), a.w),
+                simd.add(simd.mul(a.z, simd.from_bits((simd.splat(local[k + 44]) : Simd[u32, 4]))), a.w),
             )
             output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
             j += 1
