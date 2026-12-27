@@ -29,9 +29,10 @@ pub type OcclusionBuffer {
     corners: Inline[f32, 48],
     batched: u64,
     polygon: Inline[f32, 48],
-    setup: Inline[i32, 192],
+    setup: Inline[i32, 24],
     planes: Inline[f32, 20],
-    edges: Inline[i32, 72],
+    edges: Inline[i64, 24],
+    lines: Inline[i64, 24],
     screen: Inline[f32, 16]
 }
 
@@ -44,6 +45,12 @@ type U4 = Simd[u32, 4]
 type S8 = Simd[i16, 8]
 
 type B16 = Simd[u8, 16]
+
+type L2 = Simd[i64, 2]
+
+type D2 = Simd[f64, 2]
+
+type W2 = Simd[u64, 2]
 
 type Frame {
     half: F4,
@@ -64,23 +71,6 @@ const BIAS: f32 = 12582912.0f32
 const BIAS_BITS: i32 = 1262485504i32
 
 const WHOLE: f32 = 8388608.0f32
-
-const WHOLE_BITS: i32 = 1258291200i32
-
-fn trunc_large(v: F4) -> I4 noalloc {
-    let lane: Inline[
-        f32,
-        4,
-    ] = [simd.extract(v, 0), simd.extract(v, 1), simd.extract(v, 2), simd.extract(v, 3)]
-    let mut out: Inline[i32, 4] = [0; 4]
-    for i in 0u64 .. 4u64 {
-        let whole: Result[i32, FloatError] = float.to_int(lane[i])
-        if let Ok(x) = whole {
-            out[i] = x
-        }
-    }
-    simd.from(out)
-}
 
 /// Makes a cleared buffer. Width must be a multiple of 8 and height a multiple of 4, at most 4064.
 /// `near_w` is the clip-space w of the near plane; nothing nearer ever hides anything.
@@ -117,9 +107,10 @@ pub fn new(width: u32, height: u32, near_w: f32) -> Result[OcclusionBuffer, Occl
         corners: [0.0f32; 48],
         batched: 0,
         polygon: [0.0f32; 48],
-        setup: [0i32; 192],
+        setup: [0i32; 24],
         planes: [0.0f32; 20],
-        edges: [0i32; 72],
+        edges: [0; 24],
+        lines: [0; 24],
         screen: [
             x,
             -y,
@@ -160,41 +151,115 @@ fn to_clip(m: math3d.Mat4, p: math3d.Vec3) -> F4 noalloc {
     simd.mul_add(x, m.x, simd.mul_add(y, m.y, simd.mul_add(z, m.z, m.w)))
 }
 
-fn to_clip_batch(m: math3d.Mat4, x: F4, y: F4, z: F4) -> Inline[F4, 4] noalloc {
-    let xx: F4 = simd.splat(simd.extract(m.x, 0))
-    let xy: F4 = simd.splat(simd.extract(m.x, 1))
-    let xz: F4 = simd.splat(simd.extract(m.x, 2))
-    let xw: F4 = simd.splat(simd.extract(m.x, 3))
-    let yx: F4 = simd.splat(simd.extract(m.y, 0))
-    let yy: F4 = simd.splat(simd.extract(m.y, 1))
-    let yz: F4 = simd.splat(simd.extract(m.y, 2))
-    let yw: F4 = simd.splat(simd.extract(m.y, 3))
-    let zx: F4 = simd.splat(simd.extract(m.z, 0))
-    let zy: F4 = simd.splat(simd.extract(m.z, 1))
-    let zz: F4 = simd.splat(simd.extract(m.z, 2))
-    let zw: F4 = simd.splat(simd.extract(m.z, 3))
-    let wx: F4 = simd.splat(simd.extract(m.w, 0))
-    let wy: F4 = simd.splat(simd.extract(m.w, 1))
-    let wz: F4 = simd.splat(simd.extract(m.w, 2))
-    let ww: F4 = simd.splat(simd.extract(m.w, 3))
-    [
-        simd.mul_add(x, xx, simd.mul_add(y, yx, simd.mul_add(z, zx, wx))),
-        simd.mul_add(x, xy, simd.mul_add(y, yy, simd.mul_add(z, zy, wy))),
-        simd.mul_add(x, xz, simd.mul_add(y, yz, simd.mul_add(z, zz, wz))),
-        simd.mul_add(x, xw, simd.mul_add(y, yw, simd.mul_add(z, zw, ww))),
+/// Transforms, classifies and projects the four vertices from `i` on, repeating the last one past
+/// the end.
+fn put_vertices(
+    mut b: OcclusionBuffer,
+    f: Frame,
+    m: math3d.Mat4,
+    vertices: List[math3d.Vec3],
+    i: u64,
+) noalloc {
+    let last = list.len(vertices) - 1
+    let p0 = vertices[i]
+    let p1 = vertices[
+        if i + 1 < last {
+            i + 1
+        } else {
+            last
+        }
     ]
-}
+    let p2 = vertices[
+        if i + 2 < last {
+            i + 2
+        } else {
+            last
+        }
+    ]
+    let p3 = vertices[
+        if i + 3 < last {
+            i + 3
+        } else {
+            last
+        }
+    ]
+    let px: F4 = simd.from([p0.x, p1.x, p2.x, p3.x])
+    let py: F4 = simd.from([p0.y, p1.y, p2.y, p3.y])
+    let pz: F4 = simd.from([p0.z, p1.z, p2.z, p3.z])
+    let x = simd.mul_add(
+        px,
+        simd.shuffle(m.x, m.x, [0, 0, 0, 0]),
+        simd.mul_add(
+            py,
+            simd.shuffle(m.y, m.y, [0, 0, 0, 0]),
+            simd.mul_add(
+                pz,
+                simd.shuffle(m.z, m.z, [0, 0, 0, 0]),
+                simd.shuffle(m.w, m.w, [0, 0, 0, 0]),
+            ),
+        ),
+    )
+    let y = simd.mul_add(
+        px,
+        simd.shuffle(m.x, m.x, [1, 1, 1, 1]),
+        simd.mul_add(
+            py,
+            simd.shuffle(m.y, m.y, [1, 1, 1, 1]),
+            simd.mul_add(
+                pz,
+                simd.shuffle(m.z, m.z, [1, 1, 1, 1]),
+                simd.shuffle(m.w, m.w, [1, 1, 1, 1]),
+            ),
+        ),
+    )
+    let w = simd.mul_add(
+        px,
+        simd.shuffle(m.x, m.x, [3, 3, 3, 3]),
+        simd.mul_add(
+            py,
+            simd.shuffle(m.y, m.y, [3, 3, 3, 3]),
+            simd.mul_add(
+                pz,
+                simd.shuffle(m.z, m.z, [3, 3, 3, 3]),
+                simd.shuffle(m.w, m.w, [3, 3, 3, 3]),
+            ),
+        ),
+    )
 
-fn outcode(v: F4, w: F4, near_w: f32) -> u32 noalloc {
     let zero: F4 = simd.splat(0.0f32)
-    let low = simd.bitmask(simd.ge(simd.add(v, w), zero))
-    let high = simd.bitmask(simd.ge(simd.sub(w, v), zero))
-    let sides: u32 = int.truncate(((low & 3) | ((high & 3) << 2)) ^ 15)
-    if float.ge(simd.extract(v, 3), near_w) {
-        sides
-    } else {
-        sides | OUTSIDE_NEAR
-    }
+    let near: F4 = simd.splat(f.near_w)
+    let sides: U4 = simd.splat(31u32)
+    let inside = (simd.ge(simd.add(x, w), zero) & simd.splat(1u32))
+        | (simd.ge(simd.add(y, w), zero) & simd.splat(2u32))
+        | (simd.ge(simd.sub(w, x), zero) & simd.splat(4u32))
+        | (simd.ge(simd.sub(w, y), zero) & simd.splat(8u32))
+        | (simd.ge(w, near) & simd.splat(OUTSIDE_NEAR))
+    list.set_lanes(mut b.outcodes, i, inside ^ sides)
+
+    let one: F4 = simd.splat(1.0f32)
+    let scale: F4 = simd.splat(256.0f32)
+    let bias: F4 = simd.splat(BIAS)
+    let depth = simd.div(one, w)
+    let across = simd.mul_add(
+        simd.mul(x, simd.shuffle(f.half, f.half, [0, 0, 0, 0])),
+        depth,
+        simd.shuffle(f.center, f.center, [0, 0, 0, 0]),
+    )
+    let down = simd.mul_add(
+        simd.mul(y, simd.shuffle(f.half, f.half, [1, 1, 1, 1])),
+        depth,
+        simd.shuffle(f.center, f.center, [1, 1, 1, 1]),
+    )
+    let sx = simd.add(simd.mul(across, scale), bias)
+    let sy = simd.add(simd.mul(down, scale), bias)
+    let low = simd.shuffle(sx, sy, [0, 4, 1, 5])
+    let high = simd.shuffle(sx, sy, [2, 6, 3, 7])
+    let low_depth = simd.shuffle(depth, depth, [0, 0, 1, 1])
+    let high_depth = simd.shuffle(depth, depth, [2, 2, 3, 3])
+    list.set_lanes(mut b.projected, 4 * i, simd.shuffle(low, low_depth, [0, 1, 4, 5]))
+    list.set_lanes(mut b.projected, 4 * i + 4, simd.shuffle(low, low_depth, [2, 3, 6, 7]))
+    list.set_lanes(mut b.projected, 4 * i + 8, simd.shuffle(high, high_depth, [0, 1, 4, 5]))
+    list.set_lanes(mut b.projected, 4 * i + 12, simd.shuffle(high, high_depth, [2, 3, 6, 7]))
 }
 
 fn project(f: Frame, v: F4, w: F4) -> F4 noalloc {
@@ -223,51 +288,10 @@ pub fn render_triangles(
         list.fill(mut b.outcodes, count + 8, 0u32)
     }
     let f = frame(b)
-    let zero: F4 = simd.splat(0.0f32)
     let mut i: u64 = 0
-    while i + 4u64 <= count {
-        let p0 = vertices[i]
-        let p1 = vertices[i + 1]
-        let p2 = vertices[i + 2]
-        let p3 = vertices[i + 3]
-        let clips = to_clip_batch(
-            to_clip_space,
-            simd.from([p0.x, p1.x, p2.x, p3.x]),
-            simd.from([p0.y, p1.y, p2.y, p3.y]),
-            simd.from([p0.z, p1.z, p2.z, p3.z]),
-        )
-        let xy0 = simd.shuffle(clips[0], clips[1], [0, 4, 0, 4])
-        let xy1 = simd.shuffle(clips[0], clips[1], [1, 5, 1, 5])
-        let xy2 = simd.shuffle(clips[0], clips[1], [2, 6, 2, 6])
-        let xy3 = simd.shuffle(clips[0], clips[1], [3, 7, 3, 7])
-        let zw0 = simd.shuffle(clips[2], clips[3], [0, 4, 0, 4])
-        let zw1 = simd.shuffle(clips[2], clips[3], [1, 5, 1, 5])
-        let zw2 = simd.shuffle(clips[2], clips[3], [2, 6, 2, 6])
-        let zw3 = simd.shuffle(clips[2], clips[3], [3, 7, 3, 7])
-        let v0 = simd.shuffle(xy0, zw0, [0, 1, 4, 5])
-        let v1 = simd.shuffle(xy1, zw1, [0, 1, 4, 5])
-        let v2 = simd.shuffle(xy2, zw2, [0, 1, 4, 5])
-        let v3 = simd.shuffle(xy3, zw3, [0, 1, 4, 5])
-        let w0 = simd.shuffle(v0, v0, [3, 3, 3, 3])
-        let w1 = simd.shuffle(v1, v1, [3, 3, 3, 3])
-        let w2 = simd.shuffle(v2, v2, [3, 3, 3, 3])
-        let w3 = simd.shuffle(v3, v3, [3, 3, 3, 3])
-        list.set_lanes(mut b.projected, 4 * i, project(f, v0, w0))
-        list.set_lanes(mut b.projected, 4 * (i + 1), project(f, v1, w1))
-        list.set_lanes(mut b.projected, 4 * (i + 2), project(f, v2, w2))
-        list.set_lanes(mut b.projected, 4 * (i + 3), project(f, v3, w3))
-        b.outcodes[i] = outcode(v0, w0, f.near_w)
-        b.outcodes[i + 1] = outcode(v1, w1, f.near_w)
-        b.outcodes[i + 2] = outcode(v2, w2, f.near_w)
-        b.outcodes[i + 3] = outcode(v3, w3, f.near_w)
-        i += 4
-    }
     while i < count {
-        let v = to_clip(to_clip_space, vertices[i])
-        let w = simd.shuffle(v, v, [3, 3, 3, 3])
-        list.set_lanes(mut b.projected, 4 * i, project(f, v, w))
-        b.outcodes[i] = outcode(v, w, f.near_w)
-        i += 1
+        put_vertices(mut b, f, to_clip_space, vertices, i)
+        i += 4
     }
     for t in 0u64 .. list.len(indices) / 3 {
         let i0: u64 = int.widen(indices[3 * t])
@@ -490,15 +514,14 @@ fn push_triangle(mut b: OcclusionBuffer, p0: u64, p1: u64, p2: u64) noalloc {
     let d1 = simd.sub(v1, v0)
     let d2 = simd.sub(v2, v0)
     let turn = simd.mul(d1, simd.shuffle(d2, d2, [1, 0, 1, 0]))
-    if simd.bitmask(simd.gt(turn, simd.shuffle(turn, turn, [1, 1, 1, 1]))) & 1 == 0 {
-        return
-    }
+    let front = simd.bitmask(simd.gt(turn, simd.shuffle(turn, turn, [1, 1, 1, 1]))) & 1
+    // Every triangle is written and only a front face is kept, so no branch has to guess which.
     let at = b.batched & 3
     inline.set_lanes(mut b.corners, 4 * at, v0)
     inline.set_lanes(mut b.corners, 16 + 4 * at, v1)
     inline.set_lanes(mut b.corners, 32 + 4 * at, v2)
-    b.batched = at + 1
-    if at == 3 {
+    b.batched = at + front
+    if at + front == 4 {
         flush(mut b)
     }
 }
@@ -530,26 +553,6 @@ const ROW_END: u64 = 3
 const ROW_MIDDLE: u64 = 4
 
 const ROW_MIDDLE_RIGHT: u64 = 5
-
-const ROW_EDGE: u64 = 6
-
-const EDGE_ROWS: u64 = 14
-
-const EDGE_EVENTS: u64 = 0
-
-const EDGE_REMAINDERS: u64 = 4
-
-const EDGE_DELTA: u64 = 8
-
-const EDGE_REST: u64 = 9
-
-const EDGE_HEIGHT: u64 = 10
-
-const EDGE_SIGN: u64 = 11
-
-const EDGE_ORIGIN: u64 = 12
-
-const EDGE_TILE_DELTA: u64 = 13
 
 const PLANE_DX: u64 = 0
 
@@ -650,8 +653,6 @@ fn set_up(mut b: OcclusionBuffer) noalloc {
     let tile_right = limit_x ^ (simd.lt(right, limit_x) & (right ^ limit_x))
     let tile_top = limit_y ^ (simd.lt(top, limit_y) & (top ^ limit_y))
     let tile_middle = middle & simd.lt(zero, middle)
-    let capped = tile_middle ^ (simd.lt(tile_top, tile_middle) & (tile_top ^ tile_middle))
-    let joined = capped ^ (simd.lt(capped, tile_bottom) & (tile_bottom ^ capped))
     inline.set_lanes(mut b.setup, 4 * ROW_LEFT, tile_left)
     inline.set_lanes(mut b.setup, 4 * ROW_WIDTH, simd.wrapping_sub(tile_right, tile_left))
     inline.set_lanes(mut b.setup, 4 * ROW_START, tile_bottom)
@@ -693,360 +694,340 @@ fn set_up(mut b: OcclusionBuffer) noalloc {
 
     let from_x = simd.wrapping_sub(x0, left_x)
     let from_y = simd.wrapping_sub(y0, bottom_y)
-    set_up_edge(
-        mut b,
-        0,
+    let from_middle = simd.wrapping_sub(middle_y, bottom_y)
+    let wide: i32 = 2i32 * (int.truncate(b.width) + 4i32)
+    let right_edge = set_up_edge(
         simd.wrapping_sub(x1, x0),
         simd.wrapping_sub(y1, y0),
         from_x,
         from_y,
-        zero,
+        wide,
     )
-    set_up_edge(
-        mut b,
-        1,
-        simd.wrapping_sub(simd.wrapping_sub(x2, x1) ^ falls, falls),
-        simd.wrapping_sub(rise ^ falls, falls),
-        simd.wrapping_sub(middle_x, left_x),
-        simd.wrapping_sub(middle_y, joined << 11i32),
-        simd.splat(-1i32),
-    )
-    set_up_edge(
-        mut b,
-        2,
+    let left_edge = set_up_edge(
         simd.wrapping_sub(x2, x0),
         simd.wrapping_sub(y2, y0),
         from_x,
         from_y,
-        zero,
+        wide,
+    )
+    let upper = set_up_edge(
+        simd.wrapping_sub(simd.wrapping_sub(x2, x1) ^ falls, falls),
+        simd.wrapping_sub(rise ^ falls, falls),
+        simd.wrapping_sub(middle_x, left_x),
+        from_middle,
+        -wide,
+    )
+    put_edge(mut b.edges, RIGHT, right_edge)
+    put_edge(mut b.edges, LEFT, left_edge)
+    put_edge(mut b.edges, THIRD, upper)
+}
+
+fn wide_low(v: I4) -> D2 noalloc {
+    let top: I4 = simd.splat(1127219200i32)
+    let bits: W2 = simd.cast(simd.shuffle(v ^ simd.splat(-2147483648i32), top, [0, 4, 1, 5]))
+    simd.sub(simd.from_bits(bits), simd.splat(4503601774854144.0f64))
+}
+
+fn wide_high(v: I4) -> D2 noalloc {
+    wide_low(simd.shuffle(v, v, [2, 3, 2, 3]))
+}
+
+/// The nearest multiple of `2^-32`, as a whole number of them.
+fn to_fixed(v: D2) -> L2 noalloc {
+    let bias: D2 = simd.splat(6755399441055744.0f64)
+    let up = simd.add(v, bias)
+    let rest = simd.mul(simd.sub(v, simd.sub(up, bias)), simd.splat(4294967296.0f64))
+    let whole: L2 = simd.cast(simd.to_bits(up))
+    let part: L2 = simd.cast(simd.to_bits(simd.add(rest, bias)))
+    simd.wrapping_add(whole << 32, simd.wrapping_sub(part, simd.splat(4843621399236968448)))
+}
+
+/// Where one edge of two triangles crosses the lines of pixels: the first four lines above the
+/// bottom of the triangle's tiles, half a pixel up, and how far four lines move it. The unit is
+/// `2^-39` pixels. A crossing is a fraction whose denominator is below `2^20`, so taking half of
+/// the smallest step off it settles ties and leaves more room than all the roundings of a walk up
+/// the screen can use.
+type EdgePair {
+    first: L2,
+    step: L2
+}
+
+fn edge_pair(across: D2, up: D2, climb: D2, origin: L2) -> EdgePair noalloc {
+    let half: D2 = simd.splat(0.5f64)
+    let part = simd.div(half, up)
+    let from = simd.mul(simd.sub(simd.mul(across, climb), simd.splat(0.5f64)), part)
+    EdgePair(
+        first: simd.wrapping_add(to_fixed(from), origin),
+        step: to_fixed(simd.mul(simd.mul(across, simd.splat(1024.0f64)), part)),
     )
 }
 
-fn set_up_edge(
-    mut b: OcclusionBuffer,
-    edge: u64,
-    run: I4,
-    rise: I4,
-    from_x: I4,
-    start_y: I4,
-    flat_sign: I4,
-) noalloc {
+type Edge {
+    low: EdgePair,
+    high: EdgePair
+}
+
+fn set_up_edge(run: I4, rise: I4, from_x: I4, start_y: I4, flat_run: i32) -> Edge noalloc {
     let zero: I4 = simd.splat(0i32)
-    let one: I4 = simd.splat(1i32)
-    let whole: F4 = simd.splat(WHOLE)
-    let whole_bits: I4 = simd.splat(WHOLE_BITS)
-    let wide: F4 = simd.splat(2.0f32 * (float.from_int(b.width) + 4.0f32))
-    let back = run >> 31i32
-    let across = simd.wrapping_sub(run ^ back, back)
+    let center: I4 = simd.splat(128i32)
     let flat = simd.eq(rise, zero)
-    let run_f: F4 = simd.from_int(across)
-    let rise_f: F4 = simd.from_int(rise)
-    let slope = simd.select((simd.cast(flat) : U4), wide, simd.div(run_f, rise_f))
-    let slope_back = back ^ (flat & (flat_sign ^ back))
     let snapped = simd.wrapping_add(start_y, simd.splat(127i32)) & simd.splat(-256i32)
     let from_y = start_y ^ (flat & (snapped ^ start_y))
-    let below = from_y >> 31i32
-    let height = simd.wrapping_sub(from_y ^ below, below)
-    let height_f: F4 = simd.from_int(height)
-
-    let jump_f = simd.mul(slope, height_f)
-    let half_f = simd.mul(slope, simd.splat(128.0f32))
-    let jump_up = simd.add(jump_f, whole)
-    let half_up = simd.add(half_f, whole)
-    let jump_over: I4 = simd.cast(simd.gt(simd.sub(jump_up, whole), jump_f))
-    let half_over: I4 = simd.cast(simd.gt(simd.sub(half_up, whole), half_f))
-    let mut jump = simd.wrapping_add(
-        simd.wrapping_sub((simd.cast(simd.to_bits(jump_up)) : I4), whole_bits),
-        jump_over,
-    )
-    let mut step = simd.wrapping_add(
-        simd.wrapping_sub((simd.cast(simd.to_bits(half_up)) : I4), whole_bits),
-        half_over,
-    )
-    if simd.any(simd.ge(jump_f, whole) | simd.ge(half_f, whole)) {
-        jump = trunc_large(jump_f)
-        step = trunc_large(half_f)
-    }
-
-    let direction = back ^ below
-    let tie = direction & one
-    let left_over = simd.wrapping_sub(
-        simd.wrapping_sub(simd.wrapping_mul(across, height), simd.wrapping_mul(jump, rise)),
-        tie,
-    )
-    let borrow = left_over >> 31i32
-    let kept = simd.wrapping_add(left_over, borrow & rise)
-    let flipped = simd.wrapping_sub(simd.wrapping_sub(rise, kept), one)
-    let away = slope_back ^ below ^ simd.splat(-1i32)
-    let origin = simd.wrapping_add(
-        simd.wrapping_add(
-            simd.wrapping_add(from_x, simd.wrapping_sub(jump ^ away, away)),
-            borrow & (direction | one),
+    let across = run ^ (flat & (run ^ simd.splat(flat_run)))
+    let up = simd.wrapping_sub(rise, flat)
+    let climb = simd.wrapping_sub(center, from_y)
+    let origin = simd.wrapping_add(from_x, center)
+    Edge(
+        low: edge_pair(
+            wide_low(across),
+            wide_low(up),
+            wide_low(climb),
+            simd.cast(simd.shuffle(origin << 31i32, origin >> 1i32, [0, 4, 1, 5])),
         ),
-        simd.wrapping_add(tie, simd.splat(127i32)),
+        high: edge_pair(
+            wide_high(across),
+            wide_high(up),
+            wide_high(climb),
+            simd.cast(simd.shuffle(origin << 31i32, origin >> 1i32, [2, 6, 3, 7])),
+        ),
     )
-    let sign = back | one
-    let at = 4 * (ROW_EDGE + EDGE_ROWS * edge)
-    let mut rest = simd.wrapping_sub(across << 7i32, simd.wrapping_mul(step, rise))
-    let mut left = simd.wrapping_sub(kept ^ (below & (flipped ^ kept)), rest)
-    let mut under = left >> 31i32
-    let mut remainder = simd.wrapping_add(left, under & rise)
-    let mut event = simd.wrapping_add(
-        simd.wrapping_add(origin, simd.wrapping_sub(step ^ slope_back, slope_back)),
-        under & sign,
-    )
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_ORIGIN, origin)
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_HEIGHT, rise)
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_SIGN, sign)
-
-    let mut twice = simd.wrapping_sub(simd.wrapping_add(rest, rest), rise)
-    let mut short = twice >> 31i32
-    rest = simd.wrapping_add(twice, short & rise)
-    step = simd.wrapping_add(simd.wrapping_add(step, step), simd.wrapping_add(short, one))
-    let delta = simd.wrapping_sub(step ^ slope_back, slope_back)
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_EVENTS, event)
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_REMAINDERS, remainder)
-    for row in 1u64 .. 4u64 {
-        left = simd.wrapping_sub(remainder, rest)
-        under = left >> 31i32
-        remainder = simd.wrapping_add(left, under & rise)
-        event = simd.wrapping_add(simd.wrapping_add(event, delta), under & sign)
-        inline.set_lanes(mut b.setup, at + 4 * (EDGE_EVENTS + row), event)
-        inline.set_lanes(mut b.setup, at + 4 * (EDGE_REMAINDERS + row), remainder)
-    }
-    for _ in 0u64 .. 2u64 {
-        twice = simd.wrapping_sub(simd.wrapping_add(rest, rest), rise)
-        short = twice >> 31i32
-        rest = simd.wrapping_add(twice, short & rise)
-        step = simd.wrapping_add(simd.wrapping_add(step, step), simd.wrapping_add(short, one))
-    }
-    inline.set_lanes(mut b.setup, at + 4 * EDGE_REST, rest)
-    inline.set_lanes(
-        mut b.setup,
-        at + 4 * EDGE_DELTA,
-        simd.wrapping_sub(step ^ slope_back, slope_back),
-    )
-    twice = simd.wrapping_sub(simd.wrapping_add(rest, rest), rise)
-    short = twice >> 31i32
-    step = simd.wrapping_add(simd.wrapping_add(step, step), simd.wrapping_add(short, one))
-    inline.set_lanes(
-        mut b.setup,
-        at + 4 * EDGE_TILE_DELTA,
-        simd.wrapping_sub(step ^ slope_back, slope_back),
-    )
-    turn_rows(mut b, at + 4 * EDGE_EVENTS)
-    turn_rows(mut b, at + 4 * EDGE_REMAINDERS)
-    turn_rows(mut b, at + 4 * EDGE_DELTA)
 }
 
-type Span {
-    start: i32,
-    end: i32,
-    start_step: i32,
-    end_step: i32
-}
-
-fn min_zero(v: i32) -> i32 noalloc {
-    v & (v >> 31i32)
-}
-
-fn max_zero(v: i32) -> i32 noalloc {
-    v & ~(v >> 31i32)
-}
-
-type Walk {
-    lane: u64,
-    join: u64,
-    joined: bool,
-    joins_right: bool,
-    loaded: bool,
-    half: u64
-}
+const EDGE_STEP: u64 = 4
 
 const RIGHT: u64 = 0
 
-const LEFT: u64 = 24
+const LEFT: u64 = 8
 
-const THIRD: u64 = 48
+const THIRD: u64 = 16
 
-fn load_edge(mut b: OcclusionBuffer, lane: u64, edge: u64, to: u64) noalloc {
-    let at = 4 * ROW_EDGE + edge * 4 * EDGE_ROWS + 4 * (lane & 3)
-    let steps: I4 = inline.lanes(b.setup, at + 4 * EDGE_DELTA)
-    inline.set_lanes(mut b.edges, to, (inline.lanes(b.setup, at + 4 * EDGE_EVENTS) : I4))
-    inline.set_lanes(mut b.edges, to + 4, (inline.lanes(b.setup, at + 4 * EDGE_REMAINDERS) : I4))
-    inline.set_lanes(mut b.edges, to + 8, simd.shuffle(steps, steps, [0, 0, 0, 0]))
-    inline.set_lanes(mut b.edges, to + 12, simd.shuffle(steps, steps, [1, 1, 1, 1]))
-    inline.set_lanes(mut b.edges, to + 16, simd.shuffle(steps, steps, [2, 2, 2, 2]))
-    inline.set_lanes(mut b.edges, to + 20, simd.shuffle(steps, steps, [3, 3, 3, 3]))
+fn put_edge(mut edges: Inline[i64, 24], at: u64, edge: Edge) noalloc {
+    inline.set_lanes(mut edges, at, edge.low.first)
+    inline.set_lanes(mut edges, at + 2, edge.high.first)
+    inline.set_lanes(mut edges, at + EDGE_STEP, edge.low.step)
+    inline.set_lanes(mut edges, at + EDGE_STEP + 2, edge.high.step)
 }
 
-fn turn_rows(mut b: OcclusionBuffer, at: u64) noalloc {
-    let r0: I4 = inline.lanes(b.setup, at)
-    let r1: I4 = inline.lanes(b.setup, at + 4)
-    let r2: I4 = inline.lanes(b.setup, at + 8)
-    let r3: I4 = inline.lanes(b.setup, at + 12)
-    let low = simd.shuffle(r0, r1, [0, 4, 1, 5])
-    let high = simd.shuffle(r0, r1, [2, 6, 3, 7])
-    let low_next = simd.shuffle(r2, r3, [0, 4, 1, 5])
-    let high_next = simd.shuffle(r2, r3, [2, 6, 3, 7])
-    inline.set_lanes(mut b.setup, at, simd.shuffle(low, low_next, [0, 1, 4, 5]))
-    inline.set_lanes(mut b.setup, at + 4, simd.shuffle(low, low_next, [2, 3, 6, 7]))
-    inline.set_lanes(mut b.setup, at + 8, simd.shuffle(high, high_next, [0, 1, 4, 5]))
-    inline.set_lanes(mut b.setup, at + 12, simd.shuffle(high, high_next, [2, 3, 6, 7]))
-}
-
-fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc {
-    if !walk.loaded {
-        walk.loaded = true
-        load_edge(
-            mut b,
-            walk.lane,
-            if walk.joined && walk.joins_right {
-                1
-            } else {
-                0
-            },
-            RIGHT,
-        )
-        load_edge(
-            mut b,
-            walk.lane,
-            if walk.joined && !walk.joins_right {
-                1
-            } else {
-                2
-            },
-            LEFT,
-        )
-        if !walk.joined {
-            load_edge(mut b, walk.lane, 1, THIRD)
-        }
-    }
-    while walk.half < half {
-        if !walk.joined && walk.half >= walk.join {
-            if walk.half == walk.join {
-                let left: I4 = simd.wrapping_sub(
-                    (inline.lanes(b.edges, THIRD + 4) : I4),
-                    (inline.lanes(b.edges, THIRD + 12) : I4),
-                )
-                let borrow = left >> 31i32
-                let event: I4 = simd.wrapping_add(
-                    (inline.lanes(b.edges, THIRD) : I4),
-                    (inline.lanes(b.edges, THIRD + 8) : I4),
-                )
-                inline.set_lanes(
-                    mut b.edges,
-                    THIRD + 4,
-                    simd.wrapping_add(left, borrow & (inline.lanes(b.edges, THIRD + 16) : I4)),
-                )
-                inline.set_lanes(
-                    mut b.edges,
-                    THIRD,
-                    simd.wrapping_add(event, borrow & (inline.lanes(b.edges, THIRD + 20) : I4)),
-                )
-            } else {
-                walk.joined = true
-                let to = if walk.joins_right {
-                    RIGHT
-                } else {
-                    LEFT
-                }
-                for k in 0u64 .. 6u64 {
-                    inline.set_lanes(
-                        mut b.edges,
-                        to + 4 * k,
-                        (inline.lanes(b.edges, THIRD + 4 * k) : I4),
-                    )
-                }
-            }
-        }
-        let right_left: I4 = simd.wrapping_sub(
-            (inline.lanes(b.edges, RIGHT + 4) : I4),
-            (inline.lanes(b.edges, RIGHT + 12) : I4),
-        )
-        let right_borrow = right_left >> 31i32
-        let right_event: I4 = simd.wrapping_add(
-            (inline.lanes(b.edges, RIGHT) : I4),
-            (inline.lanes(b.edges, RIGHT + 8) : I4),
-        )
-        inline.set_lanes(
-            mut b.edges,
-            RIGHT + 4,
-            simd.wrapping_add(right_left, right_borrow & (inline.lanes(b.edges, RIGHT + 16) : I4)),
-        )
-        inline.set_lanes(
-            mut b.edges,
-            RIGHT,
-            simd.wrapping_add(right_event, right_borrow & (inline.lanes(b.edges, RIGHT + 20) : I4)),
-        )
-        let left_left: I4 = simd.wrapping_sub(
-            (inline.lanes(b.edges, LEFT + 4) : I4),
-            (inline.lanes(b.edges, LEFT + 12) : I4),
-        )
-        let left_borrow = left_left >> 31i32
-        let left_event: I4 = simd.wrapping_add(
-            (inline.lanes(b.edges, LEFT) : I4),
-            (inline.lanes(b.edges, LEFT + 8) : I4),
-        )
-        inline.set_lanes(
-            mut b.edges,
-            LEFT + 4,
-            simd.wrapping_add(left_left, left_borrow & (inline.lanes(b.edges, LEFT + 16) : I4)),
-        )
-        inline.set_lanes(
-            mut b.edges,
-            LEFT,
-            simd.wrapping_add(left_event, left_borrow & (inline.lanes(b.edges, LEFT + 20) : I4)),
-        )
-        walk.half += 1
-    }
-    let mut left: I4 = inline.lanes(b.edges, LEFT)
-    let mut right: I4 = inline.lanes(b.edges, RIGHT)
-    if !walk.joined && half >= walk.join {
-        let third: I4 = inline.lanes(b.edges, THIRD)
-        if walk.joins_right {
-            right = right ^ (simd.lt(third, right) & (third ^ right))
+fn within(v: i64) -> i32 noalloc {
+    int.truncate(
+        if v > 1073741824 {
+            1073741824
+        } else if v < -1073741824 {
+            -1073741824
         } else {
-            left = left ^ (simd.lt(left, third) & (third ^ left))
+            v
+        },
+    )
+}
+
+/// The furthest out one edge reaches in a tile row, in 1/256 pixels, and what a row adds: for the
+/// tile row `row`, or the one `ahead` of it. An edge that is almost level passes 32 bits here.
+fn span_side(
+    b: OcclusionBuffer,
+    edge: u64,
+    row: u64,
+    right: bool,
+    ahead: i64,
+) -> Inline[i32, 2] noalloc {
+    let step = b.edges[edge + EDGE_STEP]
+    let half: i64 = int.narrow(2 * row)
+    let first = int.wrapping_add(b.edges[edge], int.wrapping_mul(step, half))
+    let origin = int.wrapping_sub(first, step >> 3) >> 31
+    let back = step >> 63
+    let size = int.wrapping_add(int.wrapping_sub(step ^ back, back), 512) >> 30
+    let by = int.wrapping_sub(size ^ back, back)
+    if right {
+        let add = int.wrapping_add(by, 1)
+        let most = if add > 0 {
+            add
+        } else {
+            0
         }
+        let from = int.wrapping_add(int.wrapping_add(origin, most), 8192)
+        return [within(int.wrapping_add(from, int.wrapping_mul(add, ahead))), within(add)]
     }
-    simd.pack_saturating(left >> 8i32, right >> 8i32)
-}
-
-fn first_tile(start: i32, width: i32) -> u64 noalloc {
-    let tile = start >> 13i32
-    if tile <= 0i32 {
+    let add = int.wrapping_sub(by, 1)
+    let most = if add < 0 {
+        add
+    } else {
         0
-    } else if tile >= width {
-        int.narrow(width - 1i32)
+    }
+    [
+        within(int.wrapping_add(int.wrapping_add(origin, most), int.wrapping_mul(add, ahead))),
+        within(add),
+    ]
+}
+
+const LINES_RIGHT: u64 = 0
+
+const LINES_LEFT: u64 = 6
+
+const LINES_THIRD: u64 = 12
+
+/// Spreads one edge of triangle `t` over the first four lines of pixels, with what half a tile
+/// row adds.
+fn spread_edge(mut b: OcclusionBuffer, t: u64, edge: u64, to: u64) noalloc {
+    let step = b.edges[edge + EDGE_STEP + t]
+    let line = step >> 2
+    let low: L2 = simd.wrapping_add(simd.splat(b.edges[edge + t]), simd.from([0, line]))
+    let high: L2 = simd.wrapping_add(low, simd.splat(int.wrapping_add(line, line)))
+    inline.set_lanes(mut b.lines, to, low)
+    inline.set_lanes(mut b.lines, to + 2, high)
+    inline.set_lanes(mut b.lines, to + 4, (simd.splat(step) : L2))
+}
+
+/// The whole pixels of four crossings.
+fn pixels_of(low: L2, high: L2) -> I4 noalloc {
+    simd.shuffle((simd.cast(low) : I4), (simd.cast(high) : I4), [1, 3, 5, 7]) >> 7i32
+}
+
+/// Left ends in the low lanes and right ends in the high ones, with the third edge bounding the
+/// side that `side` marks: the larger of two left ends, the smaller of two right ones.
+fn bounded(left: I4, right: I4, third: I4, side: S8) -> S8 noalloc {
+    let ends: S8 = simd.pack_saturating(left, right)
+    let other: S8 = simd.pack_saturating(third, third)
+    let right_half: S8 = simd.from([0i16, 0i16, 0i16, 0i16, -1i16, -1i16, -1i16, -1i16])
+    ends ^ (side & (simd.lt(ends, other) ^ right_half) & (ends ^ other))
+}
+
+fn bytes_min(a: U4, b: U4) -> U4 noalloc {
+    let x: B16 = simd.cast(a)
+    simd.cast(simd.wrapping_sub(x, simd.saturating_sub(x, simd.cast(b))))
+}
+
+fn bytes_max(a: U4, b: U4) -> U4 noalloc {
+    let x: B16 = simd.cast(a)
+    let y: B16 = simd.cast(b)
+    simd.cast(simd.wrapping_add(simd.saturating_sub(x, y), y))
+}
+
+/// A walk over the tile rows of a triangle that stops at each row where some tile may show it.
+/// The row's tiles are `first` to `stop`, and those before `seen` hide the triangle.
+type Scan {
+    row: u64,
+    rows: u64,
+    at: u64,
+    first: u64,
+    stop: u64,
+    seen: u64,
+    join: u64,
+    joins_right: bool,
+    large: bool,
+    span: I4,
+    span_step: I4,
+    limits: B16
+}
+
+fn scan_from(b: OcclusionBuffer, t: u64) -> Scan noalloc {
+    let start_row = b.setup[4 * ROW_START + t]
+    let width: u64 = int.narrow(b.setup[4 * ROW_WIDTH + t])
+    let rows: u64 = int.narrow(b.setup[4 * ROW_END + t] - start_row)
+    let middle: u64 = int.narrow(b.setup[4 * ROW_MIDDLE + t] - start_row)
+    let limit: u32 = int.truncate(width)
+    let mut s = Scan(
+        row: 0,
+        rows: rows,
+        at: int.narrow(start_row) * 8 * b.tiles_x + 4 * int.narrow(b.setup[4 * ROW_LEFT + t]),
+        first: 0,
+        stop: width,
+        seen: 0,
+        join: if middle < rows {
+            middle
+        } else {
+            rows - 1
+        },
+        joins_right: b.setup[4 * ROW_MIDDLE_RIGHT + t] != 0i32,
+        large: width > 3 && rows > 3,
+        span: simd.splat(0i32),
+        span_step: simd.splat(0i32),
+        limits: simd.cast((simd.splat(limit * 257u32 - 1u32) : U4)),
+    )
+    if s.large {
+        let left_span = span_side(b, LEFT + t, 0, false, 0)
+        let right_span = span_side(b, RIGHT + t, 0, true, 0)
+        s.span = simd.from([left_span[0], right_span[0], 0i32, 0i32])
+        s.span_step = simd.from([left_span[1], right_span[1], 0i32, 0i32])
+    }
+    s
+}
+
+/// Trims the row of a large triangle to the tiles its edges reach.
+fn trim(b: OcclusionBuffer, t: u64, mut s: Scan) noalloc {
+    let tiles: S8 = simd.pack_saturating(s.span >> 13i32, s.span >> 13i32)
+    let capped: B16 = simd
+        .cast(bytes_min(simd.cast((simd.pack_saturating(tiles, tiles) : B16)), simd.cast(s.limits)))
+    let mut ends = [0u8; 16]
+    inline.set_lanes(mut ends, 0, capped)
+    s.first = int.widen(ends[0])
+    let reach: u64 = int.widen(ends[1])
+    s.stop = if reach > s.first {
+        reach
     } else {
-        int.narrow(tile)
+        s.first + 1
+    }
+    s.span = simd.wrapping_add(s.span, s.span_step)
+    if s.row == s.join {
+        let next = span_side(b, THIRD + t, s.join, s.joins_right, 1)
+        let mut span = [0i32; 4]
+        let mut step = [0i32; 4]
+        inline.set_lanes(mut span, 0, s.span)
+        inline.set_lanes(mut step, 0, s.span_step)
+        let side: u64 = if s.joins_right {
+            1
+        } else {
+            0
+        }
+        span[side] = next[0]
+        step[side] = next[1]
+        s.span = inline.lanes(span, 0)
+        s.span_step = inline.lanes(step, 0)
     }
 }
 
-fn last_tile(end: i32, first: u64, width: i32) -> u64 noalloc {
-    let tile = end >> 13i32
-    let stop: u64 = if tile <= 0i32 {
-        0
-    } else if tile < width {
-        int.narrow(tile)
-    } else {
-        int.narrow(width)
+/// Goes on to the next row that may show triangle `t`, starting with the row it is at.
+fn find_visible(b: OcclusionBuffer, t: u64, mut s: Scan) -> bool noalloc {
+    let near: F4 = simd.splat(b.planes[PLANE_MAX + t])
+    let nearest = view b.nearest
+    let stride = b.tiles_x << 2
+    let rows = s.rows
+    let large = s.large
+    let mut row = s.row
+    let mut row_at = s.at
+    while row < rows {
+        if large {
+            s.row = row
+            trim(b, t, mut s)
+        }
+        let mut at = row_at + (s.first << 2)
+        let end = row_at + (s.stop << 2)
+        while at < end {
+            let lower: F4 = list.lanes(nearest, at)
+            let upper: F4 = list.lanes(nearest, at + stride)
+            if simd.bitmask(simd.gt(lower, near) & simd.gt(upper, near)) != 15 {
+                s.seen = (at - row_at) >> 2
+                s.row = row
+                s.at = row_at
+                return true
+            }
+            at += 4
+        }
+        row_at += 2 * stride
+        row += 1
     }
-    if stop > first {
-        stop
-    } else {
-        first + 1
-    }
+    false
 }
 
-fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
-    let t = lane & 3
-    let width = b.setup[4 * ROW_WIDTH + t]
-    let rows = b.setup[4 * ROW_END + t] - b.setup[4 * ROW_START + t]
-    let start = b.setup[4 * ROW_START + t]
-    let until_join = b.setup[4 * ROW_MIDDLE + t] - start
-    let joins_right = b.setup[4 * ROW_MIDDLE_RIGHT + t] != 0i32
+/// Draws one triangle. Two edges bound the lines below its middle corner and two those above it,
+/// and only the tile row that holds the corner needs all three. So each row picks its edges by
+/// where it lies: the lower edge twice, both, or the upper edge twice.
+fn rasterize(mut b: OcclusionBuffer, t: u64) noalloc {
+    let mut s = scan_from(b, t)
+    if !find_visible(b, t, mut s) {
+        return
+    }
+    let join = s.join
+    let joins_right = s.joins_right
+    let stride = b.tiles_x << 2
     let dx = b.planes[PLANE_DX + t]
     let dy = b.planes[PLANE_DY + t]
     let offset = b.planes[PLANE_OFFSET + t]
@@ -1057,157 +1038,188 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
     let across = dx * 32.0f32
     let tile_step: F4 = simd.splat(across)
     let row_step: F4 = simd.splat(dy * 8.0f32)
-    let mut z_row = simd.mul_add(slope_x, columns, simd.splat(offset))
-    let mut z_next = simd.mul_add(slope_x, columns, simd.splat(float.mul_add(dy, 4.0f32, offset)))
-
-    let right_at = 4 * ROW_EDGE + t
-    let upper_at = right_at + 4 * EDGE_ROWS
-    let left_at = upper_at + 4 * EDGE_ROWS
-    let mut span = Span(start: 0i32, end: 2147483647i32, start_step: 0i32, end_step: 0i32)
-    let mut upper = span
-    if width > 3i32 && rows > 3i32 {
-        let start_step = b.setup[left_at + 4 * EDGE_TILE_DELTA] - 1i32
-        let end_step = b.setup[right_at + 4 * EDGE_TILE_DELTA] + 1i32
-        span = Span(
-            start: b.setup[left_at + 4 * EDGE_ORIGIN] + min_zero(start_step),
-            end: b.setup[right_at + 4 * EDGE_ORIGIN] + max_zero(end_step) + 8192i32,
-            start_step: start_step,
-            end_step: end_step,
-        )
-        let upper_event = b.setup[upper_at + 4 * EDGE_ORIGIN]
-        let upper_step = b.setup[upper_at + 4 * EDGE_TILE_DELTA]
-        upper = span
-        if joins_right {
-            upper.end_step = upper_step + 1i32
-            upper.end = upper_event + max_zero(upper.end_step) + 8192i32
-        } else {
-            upper.start_step = upper_step - 1i32
-            upper.start = upper_event + min_zero(upper.start_step)
-        }
-    }
-
-    if until_join < 0i32 {
-        span = upper
-    }
-
-    let stride = b.tiles_x << 2
-    let mut row_at: u64 = int.narrow(start) * 2 * stride + 4 * int.narrow(b.setup[4 * ROW_LEFT + t])
-    let end_at = row_at + int.narrow(rows) * 2 * stride
-    let ends: B16 = simd.from([8, 8, 8, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16])
-    let eight: B16 = simd.splat(8u8)
-    let ends_beyond: B16 = simd
-        .from([24, 24, 24, 24, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32])
-    let from_edge: B16 = simd.from([255, 127, 63, 31, 15, 7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+    let mut z_lower = simd.mul_add(slope_x, columns, simd.splat(offset))
+    let mut z_upper = simd.mul_add(slope_x, columns, simd.splat(float.mul_add(dy, 4.0f32, offset)))
+    let mut z_row: u64 = 0
+    let mut z_first: u64 = 0
+    let mut z_start: F4 = simd.splat(across * 0.0f32)
+    let low: B16 = simd.from([0, 0, 0, 0, 8, 8, 8, 8, 16, 16, 16, 16, 24, 24, 24, 24])
+    let from_edge: B16 = simd.from([0, 0, 0, 0, 0, 0, 0, 255, 127, 63, 31, 15, 7, 3, 1, 0])
+    let cap: B16 = simd.splat(247u8)
+    let nibble: B16 = simd.splat(15u8)
     let all: U4 = simd.splat(4294967295u32)
     let none: U4 = simd.splat(0u32)
-    let nearest: F4 = simd.splat(NEAREST)
-    let mut edges: S8 = simd.splat(0i16)
-    let mut half: u64 = 0
-    let mut walk = Walk(
-        lane: t,
-        join: if until_join < 0i32 {
-            0
-        } else {
-            2 * int.narrow(until_join)
-        },
-        joined: until_join < 0i32,
-        joins_right: joins_right,
-        loaded: false,
-        half: 0,
-    )
-    let span_join: u64 = if until_join < 0i32 {
-        0
+    let most: F4 = simd.splat(NEAREST)
+    let tile: S8 = simd.splat(32i16)
+    let round: S8 = simd.from([0i16, 0i16, 0i16, 0i16, 31i16, 31i16, 31i16, 31i16])
+    let flip: U4 = simd.from([0u32, 4294967295u32, 0u32, 4294967295u32])
+
+    spread_edge(mut b, t, RIGHT, LINES_RIGHT)
+    spread_edge(mut b, t, LEFT, LINES_LEFT)
+    spread_edge(mut b, t, THIRD, LINES_THIRD)
+    let next_left = if joins_right {
+        LINES_LEFT
     } else {
-        walk.join + 2
+        LINES_THIRD
     }
-    let mut first: u64 = first_tile(span.start, width)
-    let mut at = row_at + (first << 2)
-    let mut tiles = last_tile(span.end, first, width) << 2
-    let mut stop_at = row_at + tiles
-    let mut z = z_row
-    let mut z_at: u64 = 0
-    let mut z_half: u64 = 0
-    let mut ready = false
+    let next_right = if joins_right {
+        LINES_THIRD
+    } else {
+        LINES_RIGHT
+    }
+    let joining = if joins_right {
+        LINES_RIGHT
+    } else {
+        LINES_LEFT
+    }
+    let side: S8 = if joins_right {
+        simd.from([0i16, 0i16, 0i16, 0i16, -1i16, -1i16, -1i16, -1i16])
+    } else {
+        simd.from([-1i16, -1i16, -1i16, -1i16, 0i16, 0i16, 0i16, 0i16])
+    }
     loop {
-        while at < stop_at && simd.bitmask(simd.gt((list.lanes(b.nearest, at) : F4), near)) == 15 {
-            at += 4
+        let row = s.row
+        let row_at = s.at
+        let first = s.first
+        let stop = s.stop
+        let seen = s.seen
+        let left_at = if row > join {
+            next_left
+        } else {
+            LINES_LEFT
         }
-        if at < stop_at {
-            if !ready {
-                ready = true
-                edges = edge_pixels(mut b, mut walk, half)
-                while z_half < half {
-                    let z_done = z_row
-                    z_row = z_next
-                    z_next = simd.add(z_done, row_step)
-                    z_half += 1
+        let right_at = if row > join {
+            next_right
+        } else {
+            LINES_RIGHT
+        }
+        let on: i64 = int.narrow(2 * row)
+        let third_at = if row < join {
+            joining
+        } else {
+            LINES_THIRD
+        }
+        let left_step: L2 = inline.lanes(b.lines, left_at + 4)
+        let left_on: L2 = simd.splat(int.wrapping_mul(b.lines[left_at + 4], on))
+        let left_low = simd.wrapping_add((inline.lanes(b.lines, left_at) : L2), left_on)
+        let left_high = simd.wrapping_add((inline.lanes(b.lines, left_at + 2) : L2), left_on)
+        let right_step: L2 = inline.lanes(b.lines, right_at + 4)
+        let right_on: L2 = simd.splat(int.wrapping_mul(b.lines[right_at + 4], on))
+        let right_low = simd.wrapping_add((inline.lanes(b.lines, right_at) : L2), right_on)
+        let right_high = simd.wrapping_add((inline.lanes(b.lines, right_at + 2) : L2), right_on)
+        let third_step: L2 = inline.lanes(b.lines, third_at + 4)
+        let third_on: L2 = simd.splat(int.wrapping_mul(b.lines[third_at + 4], on))
+        let third_low = simd.wrapping_add((inline.lanes(b.lines, third_at) : L2), third_on)
+        let third_high = simd.wrapping_add((inline.lanes(b.lines, third_at + 2) : L2), third_on)
+        let lower = bounded(
+            pixels_of(left_low, left_high),
+            pixels_of(right_low, right_high),
+            pixels_of(third_low, third_high),
+            side,
+        )
+        let upper = bounded(
+            pixels_of(
+                simd.wrapping_add(left_low, left_step),
+                simd.wrapping_add(left_high, left_step),
+            ),
+            pixels_of(
+                simd.wrapping_add(right_low, right_step),
+                simd.wrapping_add(right_high, right_step),
+            ),
+            pixels_of(
+                simd.wrapping_add(third_low, third_step),
+                simd.wrapping_add(third_high, third_step),
+            ),
+            side,
+        )
+
+        // The tiles each half reaches: the least first and, turned over, the greatest last.
+        let reach: U4 = simd.cast(
+            (
+                simd.pack_saturating(
+                    simd.saturating_add(lower, round) >> 5i16,
+                    simd.saturating_add(upper, round) >> 5i16,
+                ) : B16
+            ),
+        )
+        let inner = reach ^ flip
+        let pair = bytes_min(inner, inner >> 16u32)
+        let one = bytes_min(pair, pair >> 8u32)
+        let held: W2 = simd.splat(seen | ((255 - stop) << 32))
+        let mut ends = [0u64; 2]
+        inline.set_lanes(mut ends, 0, (simd.cast(bytes_max(one, simd.cast(held))) : W2))
+
+        // Depths are sums from the first tile and row, so what was skipped is still added.
+        while z_row < row {
+            z_lower = simd.add(z_lower, row_step)
+            z_upper = simd.add(z_upper, row_step)
+            z_row += 1
+        }
+        if first != z_first {
+            z_first = first
+            z_start = simd.splat(across * float.from_int(first))
+        }
+        let mut half_at = row_at
+        let mut z_base = simd.add(z_lower, z_start)
+        let mut edges = lower
+        let mut range = ends[0]
+        for _ in 0u64 .. 2u64 {
+            let begin = range & 255
+            let finish = 255 - ((range >> 32) & 255)
+            if begin < finish {
+                let mut z = z_base
+                for _ in first .. begin {
+                    z = simd.add(z, tile_step)
                 }
-                z_at = row_at + (first << 2)
-                z = simd.add(z_row, simd.splat(across * float.from_int(first)))
-            }
-            while z_at < at {
-                z = simd.add(z, tile_step)
-                z_at += 4
-            }
-            let z0: F4 = list.lanes(b.nearest, at)
-            let from_x: S8 = simd.splat(int.truncate((at - row_at) << 3))
-            let here = simd.saturating_sub(edges, from_x)
-            let pixels: B16 = simd.pack_saturating(here, here)
-            let near_side: U4 = simd
-                .cast(simd.swizzle(
-                from_edge,
-                simd.saturating_sub(eight, simd.saturating_sub(ends, pixels)) & simd.splat(15u8),
-            ))
-            let far_side: U4 = simd
-                .cast(simd.swizzle(
-                from_edge,
-                simd.saturating_sub(eight, simd.saturating_sub(ends_beyond, pixels))
-                    & simd.splat(15u8),
-            ))
-            let from_left = simd.shuffle(near_side, far_side, [0, 2, 4, 6])
-            let from_right = simd.shuffle(near_side, far_side, [1, 3, 5, 7])
-            let mask = (from_left | from_right) ^ from_right
-            let zt = simd.select(simd.gt(z, far), z, far)
-            let live = ~(simd.eq(mask, none) | simd.gt(z0, zt))
-            if simd.bitmask(live) != 0 {
-                let drawn = mask & live
-                let z1: F4 = list.lanes(b.working, at)
-                let old: U4 = list.lanes(b.covered, at)
-                let discard = live
-                    & (simd.gt(simd.add(zt, z0), simd.add(z1, z1)) | simd.eq(drawn, all))
-                let now = (old & ~discard) | drawn
-                let full = simd.eq(now, all)
-                let merged = simd.select(discard | (live & simd.gt(z1, zt)), zt, z1)
-                list.set_lanes(mut b.working, at, simd.select(full, nearest, merged))
-                list.set_lanes(mut b.nearest, at, simd.select(full, merged, z0))
-                list.set_lanes(mut b.covered, at, now ^ full)
-            }
-            at += 4
-            continue
-        }
-        row_at += stride
-        if row_at >= end_at {
-            return
-        }
-        half += 1
-        ready = false
-        if half & 1 == 0 {
-            if half == span_join {
-                if joins_right {
-                    span.end = upper.end
-                    span.end_step = upper.end_step
-                } else {
-                    span.start = upper.start
-                    span.start_step = upper.start_step
+                let mut here = simd.saturating_sub(edges, simd.splat(int.truncate(begin << 5)))
+                for column in begin .. finish {
+                    let at = half_at + (column << 2)
+                    let z0: F4 = list.lanes(b.nearest, at)
+                    if simd.bitmask(simd.gt(z0, near)) != 15 {
+                        let packed: B16 = simd.pack_saturating(here, here)
+                        let pixels: U4 = simd.cast(packed)
+                        let starts: B16 = simd.cast(simd.shuffle(pixels, pixels, [0, 0, 0, 0]))
+                        let stops: B16 = simd.cast(simd.shuffle(pixels, pixels, [1, 1, 1, 1]))
+                        let from_left: U4 = simd
+                            .cast(simd.swizzle(
+                            from_edge,
+                            simd.saturating_add(simd.saturating_sub(starts, low), cap) & nibble,
+                        ))
+                        let from_right: U4 = simd
+                            .cast(simd.swizzle(
+                            from_edge,
+                            simd.saturating_add(simd.saturating_sub(stops, low), cap) & nibble,
+                        ))
+                        let mask = from_left & ~from_right
+                        let zt = simd.select(simd.gt(z, far), z, far)
+                        let drawn = mask & simd.ge(zt, z0)
+                        let dead = simd.eq(drawn, none)
+                        let z1: F4 = list.lanes(b.working, at)
+                        let old: U4 = list.lanes(b.covered, at)
+                        let over = simd.gt(simd.add(zt, z0), simd.add(z1, z1)) | simd.eq(drawn, all)
+                        let discard = over & ~dead
+                        let now = (old & ~discard) | drawn
+                        let full = simd.eq(now, all)
+                        let lower = (over | simd.gt(z1, zt)) & ~dead
+                        let merged = simd.select(lower, zt, z1)
+                        list.set_lanes(mut b.working, at, simd.select(full, most, merged))
+                        list.set_lanes(mut b.nearest, at, simd.select(full, merged, z0))
+                        list.set_lanes(mut b.covered, at, now ^ full)
+                    }
+                    z = simd.add(z, tile_step)
+                    here = simd.saturating_sub(here, tile)
                 }
             }
-            span.start = int.wrapping_add(span.start, span.start_step)
-            span.end = int.wrapping_add(span.end, span.end_step)
-            first = first_tile(span.start, width)
-            tiles = last_tile(span.end, first, width) << 2
+            half_at += stride
+            z_base = simd.add(z_upper, z_start)
+            edges = upper
+            range = ends[1]
         }
-        at = row_at + (first << 2)
-        stop_at = row_at + tiles
+        s.row = row + 1
+        s.at = row_at + 2 * stride
+        if !find_visible(b, t, mut s) {
+            break
+        }
     }
 }
 

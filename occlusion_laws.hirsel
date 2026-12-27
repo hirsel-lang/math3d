@@ -155,8 +155,10 @@ fn box_of(lo: Inline[f32, 3], hi: Inline[f32, 3]) -> Aabb {
 }
 
 /// bug: Nothing is ever hidden, depth is compared the wrong way round, an old frame survives
-///   `clear`, or a box that touches the wall or crosses the near plane is hidden.
-/// oracle: Boxes placed by hand around one wall seen straight on.
+///   `clear`, a box that touches the wall or crosses the near plane is hidden, or an edge far
+///   outside a wide buffer overflows.
+/// oracle: Boxes placed by hand around one wall seen straight on, and behind one triangle that
+///   covers the middle of the view with every corner outside it.
 @test
 pub fn occlusion_wall_hides_only_what_is_wholly_behind_it() -> Result[(), String] {
     let mut buffer = occlusion.new(128u32, 128u32, 0.1f32) ?=> |e| occlusion_error(e)
@@ -210,6 +212,22 @@ pub fn occlusion_wall_hides_only_what_is_wholly_behind_it() -> Result[(), String
             if is_hidden(occlusion.test_box(buffer, to_clip, box)) != want {
                 return Error("pass \(pass), \(name): hidden is \(!want)")
             }
+        }
+    }
+    let mut wide = occlusion.new(4064u32, 4064u32, 0.1f32) ?=> |e| occlusion_error(e)
+    let corners: List[
+        Vec3,
+    ] = [
+        vec3.new(64.42415f32, 11.788301f32, -14.769041f32),
+        vec3.new(-0.37148473f32, 2.2158086f32, -0.94273126f32),
+        vec3.new(-144.72443f32, -170.18741f32, -60.20242f32),
+    ]
+    let order: List[u32] = [0u32, 1u32, 2u32]
+    occlusion.render_triangles(mut wide, to_clip, corners, order)
+    for (far, want) in [(100.0f32, true), (0.5f32, false)] {
+        let at = box_of([-0.1f32, -0.1f32, -far - 0.1f32], [0.1f32, 0.1f32, -far])
+        if is_hidden(occlusion.test_box(wide, to_clip, at)) != want {
+            return Error("wide buffer, \(far) away: hidden is \(!want)")
         }
     }
     Ok(())
