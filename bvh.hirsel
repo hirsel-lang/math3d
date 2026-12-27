@@ -129,7 +129,8 @@ fn partition_median(mut items: List[math3d.BvhItem], start: u64, count: u64, axi
                 } else {
                     Equal
                 },
-                other => other,
+                Less => Less,
+                Greater => Greater,
             }
         },
     )
@@ -553,7 +554,8 @@ pub fn query_ray_all(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32) -> List[
                 } else {
                     Equal
                 },
-                other => other,
+                Less => Less,
+                Greater => Greater,
             }
         },
     )
