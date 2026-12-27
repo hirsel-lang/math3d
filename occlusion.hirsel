@@ -1130,7 +1130,6 @@ pub fn test_rect(
     }
     let sides: Inline[f32, 4] = [xmin, ymax, xmax, ymin]
     let zero: F4 = simd.splat(0.0f32)
-    let whole: F4 = simd.splat(WHOLE)
     let most: F4 = inline.lanes(b.screen, 8)
     let at = simd.mul_add(
         (simd.from(sides) : F4),
@@ -1139,6 +1138,7 @@ pub fn test_rect(
     )
     let held = simd.select(simd.gt(at, zero), simd.select(simd.gt(most, at), at, most), zero)
     let tiles = simd.mul(held, (inline.lanes(b.screen, 12) : F4))
+    let whole: F4 = simd.splat(WHOLE)
     let rounded = simd.add(tiles, whole)
     let over: I4 = simd.cast(simd.gt(simd.sub(rounded, whole), tiles))
     let bits: I4 = simd.cast(simd.to_bits(rounded))
@@ -1149,12 +1149,15 @@ pub fn test_rect(
     let y0: u64 = int.widen(corner[1])
     let x1: u64 = int.widen(corner[2]) + 1
     let y1: u64 = int.widen(corner[3]) + 1
-    let depth: F4 = simd.splat(1.0f32 / w)
-    for y in y0 .. y1 {
-        let mut at = 4 * y * b.tiles_x + x0
-        let stop = 4 * y * b.tiles_x + x1
+    let depth: F4 = simd.div(simd.splat(1.0f32), simd.splat(w))
+    let row_stride: u64 = 4 * b.tiles_x
+    let nearest = view b.nearest
+    let mut row_at = y0 * row_stride
+    for _ in y0 .. y1 {
+        let mut at = row_at + x0
+        let stop = row_at + x1
         loop {
-            let nearer = simd.bitmask(simd.gt((list.lanes(b.nearest, at) : F4), depth))
+            let nearer = simd.bitmask(simd.gt((list.lanes(nearest, at) : F4), depth))
             at += 4
             if at >= stop {
                 if (nearer | (240 >> (at - stop))) & 15 != 15 {
@@ -1166,6 +1169,7 @@ pub fn test_rect(
                 return Visible
             }
         }
+        row_at += row_stride
     }
     Occluded
 }
