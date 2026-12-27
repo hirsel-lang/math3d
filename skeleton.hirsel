@@ -140,20 +140,21 @@ pub fn local_to_model(
     }
     let one: Lane = simd.splat(1.0f32)
     let zero: Lane = simd.splat(0.0f32)
+    let mut local: Inline[f32, 48] = [0.0f32; 48]
     let mut j = joints.from
     while j < joints.to {
         let block = j - j % 4
-        let v = block * 10
-        let tx: Lane = list.lanes(pose.values, v)
-        let ty: Lane = list.lanes(pose.values, v + 4)
-        let tz: Lane = list.lanes(pose.values, v + 8)
-        let qx: Lane = list.lanes(pose.values, v + 12)
-        let qy: Lane = list.lanes(pose.values, v + 16)
-        let qz: Lane = list.lanes(pose.values, v + 20)
-        let qw: Lane = list.lanes(pose.values, v + 24)
-        let sx: Lane = list.lanes(pose.values, v + 28)
-        let sy: Lane = list.lanes(pose.values, v + 32)
-        let sz: Lane = list.lanes(pose.values, v + 36)
+        let pack = list.slice(pose.values, block * 10, block * 10 + 40)
+        let tx: Lane = list.lanes(pack, 0)
+        let ty: Lane = list.lanes(pack, 4)
+        let tz: Lane = list.lanes(pack, 8)
+        let qx: Lane = list.lanes(pack, 12)
+        let qy: Lane = list.lanes(pack, 16)
+        let qz: Lane = list.lanes(pack, 20)
+        let qw: Lane = list.lanes(pack, 24)
+        let sx: Lane = list.lanes(pack, 28)
+        let sy: Lane = list.lanes(pack, 32)
+        let sz: Lane = list.lanes(pack, 36)
         let qxx = simd.mul(qx, qx)
         let qxy = simd.mul(qx, qy)
         let qxz = simd.mul(qx, qz)
@@ -178,8 +179,22 @@ pub fn local_to_model(
         let zx = simd.mul(sz2, simd.add(qxz, qyw))
         let zy = simd.mul(sz2, simd.sub(qyz, qxw))
         let zz = simd.mul(sz, simd.sub(one, simd.add(xxyy, xxyy)))
-        // One copy per lane: a shuffle takes literal indices.
-        if j == block + 0 && j < joints.to {
+        // Twelve vectors and the parent's four columns don't fit in the registers together.
+        inline.set_lanes(mut local, 0, xx)
+        inline.set_lanes(mut local, 4, xy)
+        inline.set_lanes(mut local, 8, xz)
+        inline.set_lanes(mut local, 12, yx)
+        inline.set_lanes(mut local, 16, yy)
+        inline.set_lanes(mut local, 20, yz)
+        inline.set_lanes(mut local, 24, zx)
+        inline.set_lanes(mut local, 28, zy)
+        inline.set_lanes(mut local, 32, zz)
+        inline.set_lanes(mut local, 36, tx)
+        inline.set_lanes(mut local, 40, ty)
+        inline.set_lanes(mut local, 44, tz)
+        let end = order.min(block + 4, joints.to)
+        while j < end {
+            let k = j & 3
             let p = skeleton.parents[j]
             let a = if p == NO_PARENT {
                 view base
@@ -189,148 +204,31 @@ pub fn local_to_model(
             let w = simd.mul(zero, a.w)
             let x = simd.add(
                 simd.add(
-                    simd.mul(simd.shuffle(xx, xx, [0, 0, 0, 0]), a.x),
-                    simd.mul(simd.shuffle(xy, xy, [0, 0, 0, 0]), a.y),
+                    simd.mul(a.x, simd.splat(local[k])),
+                    simd.mul(a.y, simd.splat(local[k + 4])),
                 ),
-                simd.add(simd.mul(simd.shuffle(xz, xz, [0, 0, 0, 0]), a.z), w),
+                simd.add(simd.mul(a.z, simd.splat(local[k + 8])), w),
             )
             let y = simd.add(
                 simd.add(
-                    simd.mul(simd.shuffle(yx, yx, [0, 0, 0, 0]), a.x),
-                    simd.mul(simd.shuffle(yy, yy, [0, 0, 0, 0]), a.y),
+                    simd.mul(a.x, simd.splat(local[k + 12])),
+                    simd.mul(a.y, simd.splat(local[k + 16])),
                 ),
-                simd.add(simd.mul(simd.shuffle(yz, yz, [0, 0, 0, 0]), a.z), w),
+                simd.add(simd.mul(a.z, simd.splat(local[k + 20])), w),
             )
             let z = simd.add(
                 simd.add(
-                    simd.mul(simd.shuffle(zx, zx, [0, 0, 0, 0]), a.x),
-                    simd.mul(simd.shuffle(zy, zy, [0, 0, 0, 0]), a.y),
+                    simd.mul(a.x, simd.splat(local[k + 24])),
+                    simd.mul(a.y, simd.splat(local[k + 28])),
                 ),
-                simd.add(simd.mul(simd.shuffle(zz, zz, [0, 0, 0, 0]), a.z), w),
+                simd.add(simd.mul(a.z, simd.splat(local[k + 32])), w),
             )
             let t = simd.add(
                 simd.add(
-                    simd.mul(simd.shuffle(tx, tx, [0, 0, 0, 0]), a.x),
-                    simd.mul(simd.shuffle(ty, ty, [0, 0, 0, 0]), a.y),
+                    simd.mul(a.x, simd.splat(local[k + 36])),
+                    simd.mul(a.y, simd.splat(local[k + 40])),
                 ),
-                simd.add(simd.mul(simd.shuffle(tz, tz, [0, 0, 0, 0]), a.z), a.w),
-            )
-            output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
-            j += 1
-        }
-        if j == block + 1 && j < joints.to {
-            let p = skeleton.parents[j]
-            let a = if p == NO_PARENT {
-                view base
-            } else {
-                view output[at + int.widen(p)]
-            }
-            let w = simd.mul(zero, a.w)
-            let x = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(xx, xx, [1, 1, 1, 1]), a.x),
-                    simd.mul(simd.shuffle(xy, xy, [1, 1, 1, 1]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(xz, xz, [1, 1, 1, 1]), a.z), w),
-            )
-            let y = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(yx, yx, [1, 1, 1, 1]), a.x),
-                    simd.mul(simd.shuffle(yy, yy, [1, 1, 1, 1]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(yz, yz, [1, 1, 1, 1]), a.z), w),
-            )
-            let z = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(zx, zx, [1, 1, 1, 1]), a.x),
-                    simd.mul(simd.shuffle(zy, zy, [1, 1, 1, 1]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(zz, zz, [1, 1, 1, 1]), a.z), w),
-            )
-            let t = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(tx, tx, [1, 1, 1, 1]), a.x),
-                    simd.mul(simd.shuffle(ty, ty, [1, 1, 1, 1]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(tz, tz, [1, 1, 1, 1]), a.z), a.w),
-            )
-            output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
-            j += 1
-        }
-        if j == block + 2 && j < joints.to {
-            let p = skeleton.parents[j]
-            let a = if p == NO_PARENT {
-                view base
-            } else {
-                view output[at + int.widen(p)]
-            }
-            let w = simd.mul(zero, a.w)
-            let x = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(xx, xx, [2, 2, 2, 2]), a.x),
-                    simd.mul(simd.shuffle(xy, xy, [2, 2, 2, 2]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(xz, xz, [2, 2, 2, 2]), a.z), w),
-            )
-            let y = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(yx, yx, [2, 2, 2, 2]), a.x),
-                    simd.mul(simd.shuffle(yy, yy, [2, 2, 2, 2]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(yz, yz, [2, 2, 2, 2]), a.z), w),
-            )
-            let z = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(zx, zx, [2, 2, 2, 2]), a.x),
-                    simd.mul(simd.shuffle(zy, zy, [2, 2, 2, 2]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(zz, zz, [2, 2, 2, 2]), a.z), w),
-            )
-            let t = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(tx, tx, [2, 2, 2, 2]), a.x),
-                    simd.mul(simd.shuffle(ty, ty, [2, 2, 2, 2]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(tz, tz, [2, 2, 2, 2]), a.z), a.w),
-            )
-            output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
-            j += 1
-        }
-        if j == block + 3 && j < joints.to {
-            let p = skeleton.parents[j]
-            let a = if p == NO_PARENT {
-                view base
-            } else {
-                view output[at + int.widen(p)]
-            }
-            let w = simd.mul(zero, a.w)
-            let x = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(xx, xx, [3, 3, 3, 3]), a.x),
-                    simd.mul(simd.shuffle(xy, xy, [3, 3, 3, 3]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(xz, xz, [3, 3, 3, 3]), a.z), w),
-            )
-            let y = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(yx, yx, [3, 3, 3, 3]), a.x),
-                    simd.mul(simd.shuffle(yy, yy, [3, 3, 3, 3]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(yz, yz, [3, 3, 3, 3]), a.z), w),
-            )
-            let z = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(zx, zx, [3, 3, 3, 3]), a.x),
-                    simd.mul(simd.shuffle(zy, zy, [3, 3, 3, 3]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(zz, zz, [3, 3, 3, 3]), a.z), w),
-            )
-            let t = simd.add(
-                simd.add(
-                    simd.mul(simd.shuffle(tx, tx, [3, 3, 3, 3]), a.x),
-                    simd.mul(simd.shuffle(ty, ty, [3, 3, 3, 3]), a.y),
-                ),
-                simd.add(simd.mul(simd.shuffle(tz, tz, [3, 3, 3, 3]), a.z), a.w),
+                simd.add(simd.mul(a.z, simd.splat(local[k + 44])), a.w),
             )
             output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
             j += 1
