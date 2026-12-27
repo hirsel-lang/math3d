@@ -9,6 +9,7 @@ Deterministic single-precision (`f32`) 3D math, geometric queries, spatial struc
 - `quat`: Quaternion multiply, conjugate, normalize, inverse, axis-angle, vector rotation, `nlerp`, and `slerp`.
 - `mat4`: Column-major 4×4 matrix operations, cofactor inverse, transpose, right-handed look-at, reversed-Z perspective projection, and batch point/direction transforms. `Mat4` stores four `Simd[f32, 4]` columns.
   `mat4.from_cols` takes four `Vec4` values, and the derived codec writes 64 column-major bytes.
+- `skeleton`: Model matrices for a joint hierarchy. `build` checks once that parents precede children, `set_joint` fills a pose stored four joints at a time, and `local_to_model` composes any joint range into a caller-owned list without allocating. `write_affine_rows` packs the result as 3×4 rows.
 - `query`: `Simd[f32, 4]` AABB overlap and branchless zero-dir-safe ray-AABB slab tests, exact ray-capsule intersection, closed-form piecewise-quadratic capsule-AABB distance/contact, and Gribb-Hartmann frustum plane extraction and culling.
 - `grid`: 3D spatial hash grid (`insert`, `remove`, `query_aabb`) returning results in canonical ascending `id` order.
 - `bvh`: Static 12-bin SAH BVH (`build`, `query_ray_closest`, `query_ray_all`, `query_aabb`) with local `Simd[f32, 4]` node tests and canonical ordering.
