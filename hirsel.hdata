@@ -3,7 +3,8 @@ pkg_v1.Package(
     version: "1.1.2",
     min_hirsel: "0.5.1",
     description: Some(
-        "Deterministic f32 3D math with stored SIMD matrices, geometric queries, spatial indexing, and little-endian GPU buffer packing."),
+        "Deterministic f32 3D math with stored SIMD matrices, geometric queries, spatial indexing, and little-endian GPU buffer packing.",
+    ),
     topics: Some(["math3d", "gamedev", "simd", "bvh", "geometry"]),
     charge: ChargeV1,
     sources: [
@@ -17,6 +18,7 @@ pkg_v1.Package(
         ("query.hirsel", "query"),
         ("grid.hirsel", "grid"),
         ("bvh.hirsel", "bvh"),
+        ("occlusion.hirsel", "occlusion"),
         ("pack.hirsel", "pack"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
@@ -30,6 +32,8 @@ pkg_v1.Package(
             ("limits_vectors.hirsel", "math3d"),
             ("limits_laws.hirsel", "math3d"),
             ("skeleton_laws.hirsel", "math3d"),
+            ("occlusion_scene.hirsel", "math3d"),
+            ("occlusion_laws.hirsel", "math3d"),
         ],
         root_limit: Some(268435456),
         grants: [],

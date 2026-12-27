@@ -13,6 +13,7 @@ Deterministic single-precision (`f32`) 3D math, geometric queries, spatial struc
 - `query`: `Simd[f32, 4]` AABB overlap and branchless zero-dir-safe ray-AABB slab tests, exact ray-capsule intersection, closed-form piecewise-quadratic capsule-AABB distance/contact, and Gribb-Hartmann frustum plane extraction and culling.
 - `grid`: 3D spatial hash grid (`insert`, `remove`, `query_aabb`) returning results in canonical ascending `id` order.
 - `bvh`: Static 12-bin SAH BVH (`build`, `query_ray_closest`, `query_ray_all`, `query_aabb`) with local `Simd[f32, 4]` node tests and canonical ordering.
+- `occlusion`: Conservative occlusion culling on the CPU. `new` makes a reusable depth buffer. Each frame, `clear` it, draw solid shapes with `render_triangles` (`push_box` adds the sides of a box that face the eye), then ask `test_box` or `test_rect`. Only `Occluded` permits dropping a draw; an uncertain answer is `Visible`. Draw only what is solid at that moment. A port of Intel's Masked Software Occlusion Culling, under `LICENSE-MASKED-OCCLUSION`.
 - `pack`: Little-endian IEEE 754 `f32` writers and readers into/from `Bytes` for GPU vertex and uniform buffers.
 
 ## Determinism
