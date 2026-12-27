@@ -855,8 +855,26 @@ fn step_edge(mut b: OcclusionBuffer, at: u64) noalloc {
 fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc {
     if !walk.loaded {
         walk.loaded = true
-        load_edge(mut b, walk.lane, if walk.joined && walk.joins_right { 1 } else { 0 }, RIGHT)
-        load_edge(mut b, walk.lane, if walk.joined && !walk.joins_right { 1 } else { 2 }, LEFT)
+        load_edge(
+            mut b,
+            walk.lane,
+            if walk.joined && walk.joins_right {
+                1
+            } else {
+                0
+            },
+            RIGHT,
+        )
+        load_edge(
+            mut b,
+            walk.lane,
+            if walk.joined && !walk.joins_right {
+                1
+            } else {
+                2
+            },
+            LEFT,
+        )
         if !walk.joined {
             load_edge(mut b, walk.lane, 1, THIRD)
         }
@@ -980,7 +998,8 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
     let end_at = row_at + int.narrow(rows) * 2 * stride
     let ends: B16 = simd.from([8, 8, 8, 8, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16])
     let eight: B16 = simd.splat(8u8)
-    let ends_beyond: B16 = simd.from([24, 24, 24, 24, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32])
+    let ends_beyond: B16 = simd
+        .from([24, 24, 24, 24, 24, 24, 24, 24, 32, 32, 32, 32, 32, 32, 32, 32])
     let from_edge: B16 = simd.from([255, 127, 63, 31, 15, 7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0])
     let all: U4 = simd.splat(4294967295u32)
     let none: U4 = simd.splat(0u32)
@@ -1037,14 +1056,17 @@ fn rasterize(mut b: OcclusionBuffer, lane: u64) noalloc {
             let from_x: S8 = simd.splat(int.truncate((at - row_at) << 3))
             let here = simd.saturating_sub(edges, from_x)
             let pixels: B16 = simd.pack_saturating(here, here)
-            let near_side: U4 = simd.cast(
-                simd.swizzle(from_edge, simd.saturating_sub(eight, simd.saturating_sub(ends, pixels))
-                    & simd.splat(15u8)),
-            )
-            let far_side: U4 = simd.cast(
-                simd.swizzle(from_edge, simd.saturating_sub(eight, simd.saturating_sub(ends_beyond, pixels))
-                    & simd.splat(15u8)),
-            )
+            let near_side: U4 = simd
+                .cast(simd.swizzle(
+                from_edge,
+                simd.saturating_sub(eight, simd.saturating_sub(ends, pixels)) & simd.splat(15u8),
+            ))
+            let far_side: U4 = simd
+                .cast(simd.swizzle(
+                from_edge,
+                simd.saturating_sub(eight, simd.saturating_sub(ends_beyond, pixels))
+                    & simd.splat(15u8),
+            ))
             let from_left = simd.shuffle(near_side, far_side, [0, 2, 4, 6])
             let from_right = simd.shuffle(near_side, far_side, [1, 3, 5, 7])
             let mask = (from_left | from_right) ^ from_right
