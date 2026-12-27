@@ -160,6 +160,31 @@ fn to_clip(m: math3d.Mat4, p: math3d.Vec3) -> F4 noalloc {
     simd.mul_add(x, m.x, simd.mul_add(y, m.y, simd.mul_add(z, m.z, m.w)))
 }
 
+fn to_clip_batch(m: math3d.Mat4, x: F4, y: F4, z: F4) -> Inline[F4, 4] noalloc {
+    let xx: F4 = simd.splat(simd.extract(m.x, 0))
+    let xy: F4 = simd.splat(simd.extract(m.x, 1))
+    let xz: F4 = simd.splat(simd.extract(m.x, 2))
+    let xw: F4 = simd.splat(simd.extract(m.x, 3))
+    let yx: F4 = simd.splat(simd.extract(m.y, 0))
+    let yy: F4 = simd.splat(simd.extract(m.y, 1))
+    let yz: F4 = simd.splat(simd.extract(m.y, 2))
+    let yw: F4 = simd.splat(simd.extract(m.y, 3))
+    let zx: F4 = simd.splat(simd.extract(m.z, 0))
+    let zy: F4 = simd.splat(simd.extract(m.z, 1))
+    let zz: F4 = simd.splat(simd.extract(m.z, 2))
+    let zw: F4 = simd.splat(simd.extract(m.z, 3))
+    let wx: F4 = simd.splat(simd.extract(m.w, 0))
+    let wy: F4 = simd.splat(simd.extract(m.w, 1))
+    let wz: F4 = simd.splat(simd.extract(m.w, 2))
+    let ww: F4 = simd.splat(simd.extract(m.w, 3))
+    [
+        simd.mul_add(x, xx, simd.mul_add(y, yx, simd.mul_add(z, zx, wx))),
+        simd.mul_add(x, xy, simd.mul_add(y, yy, simd.mul_add(z, zy, wy))),
+        simd.mul_add(x, xz, simd.mul_add(y, yz, simd.mul_add(z, zz, wz))),
+        simd.mul_add(x, xw, simd.mul_add(y, yw, simd.mul_add(z, zw, ww))),
+    ]
+}
+
 fn outcode(v: F4, w: F4, near_w: f32) -> u32 noalloc {
     let zero: F4 = simd.splat(0.0f32)
     let low = simd.bitmask(simd.ge(simd.add(v, w), zero))
@@ -198,11 +223,51 @@ pub fn render_triangles(
         list.fill(mut b.outcodes, count + 8, 0u32)
     }
     let f = frame(b)
-    for i in 0u64 .. count {
+    let zero: F4 = simd.splat(0.0f32)
+    let mut i: u64 = 0
+    while i + 4u64 <= count {
+        let p0 = vertices[i]
+        let p1 = vertices[i + 1]
+        let p2 = vertices[i + 2]
+        let p3 = vertices[i + 3]
+        let clips = to_clip_batch(
+            to_clip_space,
+            simd.from([p0.x, p1.x, p2.x, p3.x]),
+            simd.from([p0.y, p1.y, p2.y, p3.y]),
+            simd.from([p0.z, p1.z, p2.z, p3.z]),
+        )
+        let xy0 = simd.shuffle(clips[0], clips[1], [0, 4, 0, 4])
+        let xy1 = simd.shuffle(clips[0], clips[1], [1, 5, 1, 5])
+        let xy2 = simd.shuffle(clips[0], clips[1], [2, 6, 2, 6])
+        let xy3 = simd.shuffle(clips[0], clips[1], [3, 7, 3, 7])
+        let zw0 = simd.shuffle(clips[2], clips[3], [0, 4, 0, 4])
+        let zw1 = simd.shuffle(clips[2], clips[3], [1, 5, 1, 5])
+        let zw2 = simd.shuffle(clips[2], clips[3], [2, 6, 2, 6])
+        let zw3 = simd.shuffle(clips[2], clips[3], [3, 7, 3, 7])
+        let v0 = simd.shuffle(xy0, zw0, [0, 1, 4, 5])
+        let v1 = simd.shuffle(xy1, zw1, [0, 1, 4, 5])
+        let v2 = simd.shuffle(xy2, zw2, [0, 1, 4, 5])
+        let v3 = simd.shuffle(xy3, zw3, [0, 1, 4, 5])
+        let w0 = simd.shuffle(v0, v0, [3, 3, 3, 3])
+        let w1 = simd.shuffle(v1, v1, [3, 3, 3, 3])
+        let w2 = simd.shuffle(v2, v2, [3, 3, 3, 3])
+        let w3 = simd.shuffle(v3, v3, [3, 3, 3, 3])
+        list.set_lanes(mut b.projected, 4 * i, project(f, v0, w0))
+        list.set_lanes(mut b.projected, 4 * (i + 1), project(f, v1, w1))
+        list.set_lanes(mut b.projected, 4 * (i + 2), project(f, v2, w2))
+        list.set_lanes(mut b.projected, 4 * (i + 3), project(f, v3, w3))
+        b.outcodes[i] = outcode(v0, w0, f.near_w)
+        b.outcodes[i + 1] = outcode(v1, w1, f.near_w)
+        b.outcodes[i + 2] = outcode(v2, w2, f.near_w)
+        b.outcodes[i + 3] = outcode(v3, w3, f.near_w)
+        i += 4
+    }
+    while i < count {
         let v = to_clip(to_clip_space, vertices[i])
         let w = simd.shuffle(v, v, [3, 3, 3, 3])
         list.set_lanes(mut b.projected, 4 * i, project(f, v, w))
         b.outcodes[i] = outcode(v, w, f.near_w)
+        i += 1
     }
     for t in 0u64 .. list.len(indices) / 3 {
         let i0: u64 = int.widen(indices[3 * t])
@@ -830,28 +895,6 @@ fn turn_rows(mut b: OcclusionBuffer, at: u64) noalloc {
     inline.set_lanes(mut b.setup, at + 12, simd.shuffle(high, high_next, [2, 3, 6, 7]))
 }
 
-fn step_edge(mut b: OcclusionBuffer, at: u64) noalloc {
-    let left: I4 = simd.wrapping_sub(
-        (inline.lanes(b.edges, at + 4) : I4),
-        (inline.lanes(b.edges, at + 12) : I4),
-    )
-    let borrow = left >> 31i32
-    let event: I4 = simd.wrapping_add(
-        (inline.lanes(b.edges, at) : I4),
-        (inline.lanes(b.edges, at + 8) : I4),
-    )
-    inline.set_lanes(
-        mut b.edges,
-        at + 4,
-        simd.wrapping_add(left, borrow & (inline.lanes(b.edges, at + 16) : I4)),
-    )
-    inline.set_lanes(
-        mut b.edges,
-        at,
-        simd.wrapping_add(event, borrow & (inline.lanes(b.edges, at + 20) : I4)),
-    )
-}
-
 fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc {
     if !walk.loaded {
         walk.loaded = true
@@ -882,13 +925,79 @@ fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc 
     while walk.half < half {
         if !walk.joined && walk.half >= walk.join {
             if walk.half == walk.join {
-                step_edge(mut b, THIRD)
+                let left: I4 = simd.wrapping_sub(
+                    (inline.lanes(b.edges, THIRD + 4) : I4),
+                    (inline.lanes(b.edges, THIRD + 12) : I4),
+                )
+                let borrow = left >> 31i32
+                let event: I4 = simd.wrapping_add(
+                    (inline.lanes(b.edges, THIRD) : I4),
+                    (inline.lanes(b.edges, THIRD + 8) : I4),
+                )
+                inline.set_lanes(
+                    mut b.edges,
+                    THIRD + 4,
+                    simd.wrapping_add(left, borrow & (inline.lanes(b.edges, THIRD + 16) : I4)),
+                )
+                inline.set_lanes(
+                    mut b.edges,
+                    THIRD,
+                    simd.wrapping_add(event, borrow & (inline.lanes(b.edges, THIRD + 20) : I4)),
+                )
             } else {
-                join_edge(mut b, mut walk)
+                walk.joined = true
+                let to = if walk.joins_right {
+                    RIGHT
+                } else {
+                    LEFT
+                }
+                for k in 0u64 .. 6u64 {
+                    inline.set_lanes(
+                        mut b.edges,
+                        to + 4 * k,
+                        (inline.lanes(b.edges, THIRD + 4 * k) : I4),
+                    )
+                }
             }
         }
-        step_edge(mut b, RIGHT)
-        step_edge(mut b, LEFT)
+        let right_left: I4 = simd.wrapping_sub(
+            (inline.lanes(b.edges, RIGHT + 4) : I4),
+            (inline.lanes(b.edges, RIGHT + 12) : I4),
+        )
+        let right_borrow = right_left >> 31i32
+        let right_event: I4 = simd.wrapping_add(
+            (inline.lanes(b.edges, RIGHT) : I4),
+            (inline.lanes(b.edges, RIGHT + 8) : I4),
+        )
+        inline.set_lanes(
+            mut b.edges,
+            RIGHT + 4,
+            simd.wrapping_add(right_left, right_borrow & (inline.lanes(b.edges, RIGHT + 16) : I4)),
+        )
+        inline.set_lanes(
+            mut b.edges,
+            RIGHT,
+            simd.wrapping_add(right_event, right_borrow & (inline.lanes(b.edges, RIGHT + 20) : I4)),
+        )
+        let left_left: I4 = simd.wrapping_sub(
+            (inline.lanes(b.edges, LEFT + 4) : I4),
+            (inline.lanes(b.edges, LEFT + 12) : I4),
+        )
+        let left_borrow = left_left >> 31i32
+        let left_event: I4 = simd.wrapping_add(
+            (inline.lanes(b.edges, LEFT) : I4),
+            (inline.lanes(b.edges, LEFT + 8) : I4),
+        )
+        inline.set_lanes(
+            mut b.edges,
+            LEFT + 4,
+            simd.wrapping_add(left_left, left_borrow & (inline.lanes(b.edges, LEFT + 16) : I4)),
+        )
+        inline.set_lanes(
+            mut b.edges,
+            LEFT,
+            simd.wrapping_add(left_event, left_borrow & (inline.lanes(b.edges, LEFT + 20) : I4)),
+        )
         walk.half += 1
     }
     let mut left: I4 = inline.lanes(b.edges, LEFT)
@@ -902,18 +1011,6 @@ fn edge_pixels(mut b: OcclusionBuffer, mut walk: Walk, half: u64) -> S8 noalloc 
         }
     }
     simd.pack_saturating(left >> 8i32, right >> 8i32)
-}
-
-fn join_edge(mut b: OcclusionBuffer, mut walk: Walk) noalloc {
-    walk.joined = true
-    let to = if walk.joins_right {
-        RIGHT
-    } else {
-        LEFT
-    }
-    for k in 0u64 .. 6u64 {
-        inline.set_lanes(mut b.edges, to + 4 * k, (inline.lanes(b.edges, THIRD + 4 * k) : I4))
-    }
 }
 
 fn first_tile(start: i32, width: i32) -> u64 noalloc {
