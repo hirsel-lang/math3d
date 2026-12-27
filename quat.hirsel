@@ -115,15 +115,19 @@ pub fn inverse(q: math3d.Quat) -> Option[math3d.Quat] noalloc {
 /// Hamilton product `a * b` (applies `b`, then `a`).
 /// Each component is defined by a fixed right-nested `float.mul_add` chain.
 pub fn mul(a: math3d.Quat, b: math3d.Quat) -> math3d.Quat noalloc {
-    let x = float.mul_add(a.w, b.x, float.mul_add(a.x, b.w, float.mul_add(a.y, b.z, -(a.z * b.y))))
-    let y = float.mul_add(a.w, b.y, float.mul_add(-a.x, b.z, float.mul_add(a.y, b.w, a.z * b.x)))
-    let z = float.mul_add(a.w, b.z, float.mul_add(a.x, b.y, float.mul_add(-a.y, b.x, a.z * b.w)))
-    let w = float.mul_add(
-        a.w,
-        b.w,
-        float.mul_add(-a.x, b.x, float.mul_add(-a.y, b.y, -(a.z * b.z))),
-    )
-    new(x, y, z, w)
+    let bw: Simd[f32, 4] = simd.from([b.x, b.y, b.z, b.w])
+    let sx: Simd[f32, 4] = simd.from([1.0f32, -1.0, 1.0, -1.0])
+    let sy: Simd[f32, 4] = simd.from([1.0f32, 1.0, -1.0, -1.0])
+    let sz: Simd[f32, 4] = simd.from([-1.0f32, 1.0, 1.0, -1.0])
+    let bx = simd.mul(simd.shuffle(bw, bw, [3u8, 2, 1, 0]), sx)
+    let by = simd.mul(simd.shuffle(bw, bw, [2u8, 3, 0, 1]), sy)
+    let bz = simd.mul(simd.shuffle(bw, bw, [1u8, 0, 3, 2]), sz)
+    let ax: Simd[f32, 4] = simd.splat(a.x)
+    let ay: Simd[f32, 4] = simd.splat(a.y)
+    let az: Simd[f32, 4] = simd.splat(a.z)
+    let aw: Simd[f32, 4] = simd.splat(a.w)
+    let r = simd.mul_add(aw, bw, simd.mul_add(ax, bx, simd.mul_add(ay, by, simd.mul(az, bz))))
+    new(simd.extract(r, 0), simd.extract(r, 1), simd.extract(r, 2), simd.extract(r, 3))
 }
 
 /// Rotates a 3D vector by unit quaternion `q`:
