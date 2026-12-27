@@ -1,0 +1,246 @@
+fn cols(m: Mat4) -> Inline[f32, 16] {
+    [
+        simd.extract(m.x, 0),
+        simd.extract(m.x, 1),
+        simd.extract(m.x, 2),
+        simd.extract(m.x, 3),
+        simd.extract(m.y, 0),
+        simd.extract(m.y, 1),
+        simd.extract(m.y, 2),
+        simd.extract(m.y, 3),
+        simd.extract(m.z, 0),
+        simd.extract(m.z, 1),
+        simd.extract(m.z, 2),
+        simd.extract(m.z, 3),
+        simd.extract(m.w, 0),
+        simd.extract(m.w, 1),
+        simd.extract(m.w, 2),
+        simd.extract(m.w, 3),
+    ]
+}
+
+fn expect_model(got: Mat4, want: Inline[f32, 16], what: String) -> Result[(), String] {
+    let g = cols(got)
+    for i in 0u64 .. 16 {
+        if !(float.abs(g[i] - want[i]) <= 0.00001f32) {
+            return Error("\(what) element \(i): \(g[i]), expected \(want[i])")
+        }
+    }
+    Ok(())
+}
+
+fn quarter_y() -> Quat {
+    quat.new(0.0f32, 0.70710677f32, 0.0f32, 0.70710677f32)
+}
+
+fn skeleton_error(e: skeleton.Error) -> String {
+    match e {
+        InvalidParent => "invalid parent",
+        InvalidRange => "invalid range",
+        InvalidPose => "invalid pose",
+        InvalidOutput => "invalid output",
+    }
+}
+
+/// bug: A wrong parent, lane, multiplication order or root matrix, or a write outside the range.
+/// oracle: The joints and expected matrices of ozz-animation's `TransformationFromTo` test.
+@test
+pub fn skeleton_ranges_match_ozz_expected_models() -> Result[(), String] {
+    let none = skeleton.NO_PARENT
+    let s = skeleton.build([none, 0, 1, 0, 3, 4, 3, none]) ?=> |e| skeleton_error(e)
+    let i = quat.identity()
+    let one = vec3.one()
+    let locals = [
+        (vec3.splat(2.0f32), i, one),
+        (vec3.zero(), quarter_y(), one),
+        (vec3.splat(-2.0f32), i, vec3.splat(10.0f32)),
+        (vec3.new(1.0f32, 2.0f32, 4.0f32), i, one),
+        (vec3.new(12.0f32, 46.0f32, -12.0f32), i, one),
+        (vec3.zero(), i, vec3.splat(-0.1f32)),
+        (vec3.new(3.0f32, 4.0f32, 5.0f32), i, one),
+        (vec3.new(6.0f32, 7.0f32, 8.0f32), i, one),
+    ]
+    let mut pose = skeleton.pose(s)
+    for j in 0u64 .. 8 {
+        let (t, r, k) = locals[j]
+        skeleton.set_joint(mut pose, j, t, r, k) ?=> |e| skeleton_error(e)
+    }
+    let want: Inline[
+        Inline[f32, 16],
+        8,
+    ] = [
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 2.0, 2.0, 2.0, 1.0],
+        [0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 1.0],
+        [0.0, 0.0, -10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 4.0, 6.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 15.0, 50.0, -6.0, 1.0],
+        [-0.1, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 15.0, 50.0, -6.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.0, 8.0, 11.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 6.0, 7.0, 8.0, 1.0],
+    ]
+    let shift = [4.0f32, 3.0f32, 2.0f32]
+    for shifted in [false, true] {
+        let root = if shifted {
+            Some(mat4.from_translation(vec3.new(4.0f32, 3.0f32, 2.0f32)))
+        } else {
+            None
+        }
+        for (
+            from,
+            end,
+        ) in [(0u64, 7u64), (1u64, 3u64), (3u64, 7u64), (5u64, 6u64), (6u64, 7u64), (7u64, 8u64)] {
+            let part = skeleton.subtree(s, from) ?=> |e| skeleton_error(e)
+            if part.from != from || part.to != end {
+                return Error("subtree of \(from) is \(part.from) .. \(part.to)")
+            }
+            let mut out: List[Mat4] = list.new()
+            for _ in 0u64 .. 13 {
+                list.push(mut out, mat4.zero())
+            }
+            skeleton.local_to_model(s, pose, root, skeleton.all(s), mut out, 3)
+                ?=> |e| skeleton_error(e)
+            for j in 0u64 .. 13 {
+                if j < 3 + from {
+                    continue
+                }
+                out[j] = mat4.zero()
+            }
+            skeleton.local_to_model(s, pose, root, part, mut out, 3) ?=> |e| skeleton_error(e)
+            for j in 0u64 .. 13 {
+                let mut e = [0.0f32; 16]
+                if j >= 3 && j < 3 + end {
+                    e = want[j - 3]
+                    if shifted {
+                        for k in 0u64 .. 3 {
+                            e[12 + k] = e[12 + k] + shift[k]
+                        }
+                    }
+                }
+                expect_model(out[j], e, "from \(from) slot \(j)")?
+            }
+        }
+    }
+    Ok(())
+}
+
+type RigJoint {
+    parent: u32,
+    pivot: Vec3,
+    rest: Quat,
+    slide_axis: Vec3,
+}
+
+/// bug: A pose that drops the slide or rest rotation, instances that overwrite each other, or
+///   affine rows that are transposed or put at the wrong offset.
+/// oracle: Rows worked out by hand from half turns about z and the turn that maps x to y to z.
+@test
+pub fn skeleton_rig_instances_pack_hand_derived_affine_rows() -> Result[(), String] {
+    let none = skeleton.NO_PARENT
+    let i = quat.identity()
+    let half_z = quat.new(0.0f32, 0.0f32, 1.0f32, 0.0f32)
+    let cycle = quat.new(0.5f32, 0.5f32, 0.5f32, 0.5f32)
+    let ux = vec3.unit_x()
+    let uy = vec3.unit_y()
+    let rig = [
+        RigJoint(parent: none, pivot: vec3.new(0.0f32, 1.0f32, 0.0f32), rest: i, slide_axis: ux),
+        RigJoint(parent: 0, pivot: vec3.new(1.0f32, 2.0f32, 3.0f32), rest: cycle, slide_axis: ux),
+        RigJoint(parent: 1, pivot: vec3.new(0.0f32, 0.0f32, 2.0f32), rest: i, slide_axis: ux),
+        RigJoint(parent: 0, pivot: vec3.new(-1.0f32, 0.0f32, 0.0f32), rest: i, slide_axis: ux),
+        RigJoint(
+            parent: none,
+            pivot: vec3.new(10.0f32, 0.0f32, 0.0f32),
+            rest: half_z,
+            slide_axis: ux,
+        ),
+        RigJoint(parent: 4, pivot: vec3.new(0.0f32, 4.0f32, 0.0f32), rest: i, slide_axis: uy),
+        RigJoint(parent: 4, pivot: vec3.new(0.0f32, 0.0f32, -4.0f32), rest: i, slide_axis: ux),
+    ]
+    let motion = [
+        (half_z, 0.0f32),
+        (i, 0.0f32),
+        (cycle, 0.5f32),
+        (i, 0.0f32),
+        (i, 0.0f32),
+        (i, -2.0f32),
+        (cycle, 0.0f32),
+    ]
+    let mut parents: List[u32] = list.new()
+    for r in rig {
+        list.push(mut parents, r.parent)
+    }
+    let s = skeleton.build(parents) ?=> |e| skeleton_error(e)
+    let mut pose = skeleton.pose(s)
+    let mut palette: List[Mat4] = list.new()
+    for _ in 0u64 .. 14 {
+        list.push(mut palette, mat4.zero())
+    }
+    for actor in 0u64 .. 2 {
+        for j in 0u64 .. 7 {
+            let r = rig[j]
+            let (turn, slide) = if actor == 0 {
+                (i, 0.0f32)
+            } else {
+                motion[j]
+            }
+            let rotation = quat.mul(r.rest, turn)
+            let offset = quat.rotate_vec3(rotation, vec3.scale(r.slide_axis, slide))
+            skeleton.set_joint(mut pose, j, vec3.add(r.pivot, offset), rotation, vec3.one())
+                ?=> |e| skeleton_error(e)
+        }
+        skeleton.local_to_model(s, pose, None, skeleton.all(s), mut palette, 7 * actor)
+            ?=> |e| skeleton_error(e)
+    }
+    let mut packed: Bytes = list.new()
+    for _ in 0u64 .. 14 * 48 + 8 {
+        list.push(mut packed, 0xa5u8)
+    }
+    skeleton.write_affine_rows(view palette, mut packed, 4) ?=> |e| skeleton_error(e)
+    let want: Inline[
+        Inline[f32, 12],
+        14,
+    ] = [
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 3.0, 0.0, 1.0, 0.0, 3.0],
+        [0.0, 0.0, 1.0, 3.0, 1.0, 0.0, 0.0, 3.0, 0.0, 1.0, 0.0, 3.0],
+        [1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 10.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 10.0, 0.0, -1.0, 0.0, -4.0, 0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 10.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -4.0],
+        [-1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0, -1.0, -1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 3.0],
+        [0.0, -1.0, 0.0, -3.0, 0.0, 0.0, -1.0, -1.0, 1.0, 0.0, 0.0, 3.5],
+        [-1.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 10.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0, 10.0, 0.0, -1.0, 0.0, -2.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0, 10.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -4.0],
+    ]
+    for j in 0u64 .. 14 {
+        for k in 0u64 .. 12 {
+            let got: f32 = float.from_bits32(list.word_le(packed, 4 + 48 * j + 4 * k))
+            if !float.eq(got, want[j][k]) {
+                return Error("joint \(j) row value \(k): \(got), expected \(want[j][k])")
+            }
+        }
+    }
+    for k in 0u64 .. 4 {
+        if packed[k] != 0xa5u8 || packed[14 * 48 + 4 + k] != 0xa5u8 {
+            return Error("wrote outside the affine rows")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Accepting a joint that reads its parent's matrix before it is written.
+/// oracle: The parent-first rule.
+@test
+pub fn skeleton_build_requires_parents_first() -> Result[(), String] {
+    let none = skeleton.NO_PARENT
+    let own: List[u32] = [none, 1]
+    let later: List[u32] = [none, 2, 0]
+    for parents in [own, later] {
+        if let Ok(_) = skeleton.build(parents) {
+            return Error("accepted a parent that does not precede its child")
+        }
+    }
+    Ok(())
+}
