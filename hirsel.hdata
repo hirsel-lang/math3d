@@ -2,7 +2,7 @@ pkg_v1.Workspace(
     members: ["anim"],
     root_package: Some(Package(
         name: "hirsel.ai/math3d",
-        version: "1.1.2",
+        version: "1.1.3",
         min_hirsel: "0.5.1",
         description: Some(
             "Deterministic f32 3D math with stored SIMD matrices, geometric queries, spatial indexing, and little-endian GPU buffer packing.",
@@ -22,7 +22,9 @@ pkg_v1.Workspace(
             ("query.hirsel", "query"),
             ("grid.hirsel", "grid"),
             ("bvh.hirsel", "bvh"),
+            ("dynamic_bvh.hirsel", "dynamic_bvh"),
             ("occlusion.hirsel", "occlusion"),
+            ("hiz.hirsel", "occlusion"),
             ("pack.hirsel", "pack"),
         ],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
@@ -31,6 +33,7 @@ pkg_v1.Workspace(
                 ("algebra_laws.hirsel", "math3d"),
                 ("query_laws.hirsel", "math3d"),
                 ("spatial_laws.hirsel", "math3d"),
+                ("dynamic_bvh_laws.hirsel", "math3d"),
                 ("determinism_laws.hirsel", "math3d"),
                 ("contact_laws.hirsel", "math3d"),
                 ("limits_vectors.hirsel", "math3d"),

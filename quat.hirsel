@@ -83,6 +83,10 @@ pub fn length_squared(q: math3d.Quat) -> f32 noalloc {
     dot(q, q)
 }
 
+pub fn is_unit(q: math3d.Quat) -> bool noalloc {
+    float.abs(length_squared(q) - 1.0f32) <= 0.000001f32
+}
+
 pub fn length(q: math3d.Quat) -> f32 noalloc {
     float.sqrt(length_squared(q))
 }
@@ -167,25 +171,27 @@ pub fn nlerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
 /// Shortest-arc spherical linear interpolation between unit quaternions `a` and `b`.
 /// Falls back to `nlerp` when `abs(dot(a, b)) > 0.9995`. Uses `std.float.acos_f32` and `sin_f32`.
 pub fn slerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
-    let mut d = dot(a, b)
-    let mut bx = b.x
-    let mut by = b.y
-    let mut bz = b.z
-    let mut bw = b.w
-    if float.lt(d, 0.0f32) {
-        d = -d
-        bx = -bx
-        by = -by
-        bz = -bz
-        bw = -bw
+    let d = dot(a, b)
+    if d < 0.0f32 {
+        return spherical(a, new(-b.x, -b.y, -b.z, -b.w), t, -d)
     }
+    spherical(a, b, t, d)
+}
+
+/// Follow a preselected arc between aligned unit quaternions. Use when the signs were
+/// chosen before quantization and rounding near a half turn could reverse the arc.
+pub fn slerp_aligned(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
+    spherical(a, b, t, dot(a, b))
+}
+
+fn spherical(a: math3d.Quat, b: math3d.Quat, t: f32, d: f32) -> math3d.Quat noalloc {
     if float.gt(d, 0.9995f32) {
         let one_minus_t = 1.0f32 - t
         return normalize(new(
-            float.mul_add(t, bx, one_minus_t * a.x),
-            float.mul_add(t, by, one_minus_t * a.y),
-            float.mul_add(t, bz, one_minus_t * a.z),
-            float.mul_add(t, bw, one_minus_t * a.w),
+            float.mul_add(t, b.x, one_minus_t * a.x),
+            float.mul_add(t, b.y, one_minus_t * a.y),
+            float.mul_add(t, b.z, one_minus_t * a.z),
+            float.mul_add(t, b.w, one_minus_t * a.w),
         ))
     }
     let clamped = std.float.clamp(d, -1.0f32, 1.0f32)
@@ -194,10 +200,10 @@ pub fn slerp(a: math3d.Quat, b: math3d.Quat, t: f32) -> math3d.Quat noalloc {
     let w0 = std.float.sin_f32((1.0f32 - t) * theta) / sin_theta
     let w1 = std.float.sin_f32(t * theta) / sin_theta
     normalize(new(
-        float.mul_add(w1, bx, w0 * a.x),
-        float.mul_add(w1, by, w0 * a.y),
-        float.mul_add(w1, bz, w0 * a.z),
-        float.mul_add(w1, bw, w0 * a.w),
+        float.mul_add(w1, b.x, w0 * a.x),
+        float.mul_add(w1, b.y, w0 * a.y),
+        float.mul_add(w1, b.z, w0 * a.z),
+        float.mul_add(w1, b.w, w0 * a.w),
     ))
 }
 

@@ -348,3 +348,56 @@ pub fn skin_matrices(
     }
     Ok(())
 }
+
+/// Three 15-bit coordinates, two bits for the omitted component and its sign.
+pub opaque type SmallestThree {
+    words: Inline[u16, 3],
+}
+
+const ROTATION_SCALE: f64 = 23169.060792358418
+
+/// Retain the sign of a unit quaternion so a sampled track can keep its original arc.
+pub fn pack_rotation(rotation: math3d.Quat) -> Option[SmallestThree] noalloc {
+    if !quat.is_unit(rotation) {
+        return None
+    }
+    let q: Inline[f32, 4] = [rotation.x, rotation.y, rotation.z, rotation.w]
+    let mut skip = 0u64
+    for i in 1u64 .. 4 {
+        if float.abs(q[i]) > float.abs(q[skip]) {
+            skip = i
+        }
+    }
+    let mut words: Inline[u16, 3] = [0u16; 3]
+    for i in 0u64 .. 3 {
+        let v = q[(skip + i + 1) & 3]
+        let code: u32 = result.unwrap(float.to_int(float.widen(v) * ROTATION_SCALE + 16383.5))
+        words[i] = int.truncate(code)
+    }
+    words[0] |= int.truncate((skip & 1) << 15)
+    words[1] |= int.truncate((skip >> 1) << 15)
+    if q[skip] < 0.0f32 {
+        words[2] |= 0x8000u16
+    }
+    Some(SmallestThree(words))
+}
+
+pub fn unpack_rotation(packed: SmallestThree) -> math3d.Quat noalloc {
+    let words = packed.words
+    let skip: u64 = int.widen((words[0] >> 15u16) | ((words[1] >> 15u16) << 1u16))
+    let mut q: Inline[f32, 4] = [0.0f32; 4]
+    let mut square = 1.0f64
+    for i in 0u64 .. 3 {
+        let code: f64 = float.from_int(words[i] & 0x7fffu16)
+        let v = (code - 16383.0) / ROTATION_SCALE
+        q[(skip + i + 1) & 3] = float.narrow(v)
+        square -= v * v
+    }
+    let v = float.narrow(float.sqrt(square))
+    q[skip] = if words[2] >= 0x8000u16 {
+        -v
+    } else {
+        v
+    }
+    quat.new(q[0], q[1], q[2], q[3])
+}

@@ -1848,6 +1848,30 @@ fn less(a: U8, b: U8) -> U8 noalloc {
     simd.cast(simd.saturating_sub(x, (simd.cast(b) : B32)))
 }
 
+fn lane_rect(
+    screen: Inline[f32, 24],
+    xmin: f32,
+    ymin: f32,
+    xmax: f32,
+    ymax: f32,
+) -> Option[Inline[i32, 4]] noalloc {
+    let first: F4 = simd.shuffle(simd.splat(xmin), simd.splat(ymax), [0, 4, 1, 5])
+    let second: F4 = simd.shuffle(simd.splat(xmax), simd.splat(ymin), [0, 4, 1, 5])
+    let sides = simd.shuffle(first, second, [0, 1, 4, 5])
+    let zero: F4 = inline.lanes(screen, 20)
+    let most: F4 = inline.lanes(screen, 16)
+    let at = simd.mul_add(sides, (inline.lanes(screen, 8) : F4), (inline.lanes(screen, 12) : F4))
+    let low = simd.select(simd.gt(at, zero), at, zero)
+    let whole: Result[
+        Inline[i32, 4],
+        FloatError,
+    ] = simd.to_int(simd.select(simd.gt(most, low), low, most))
+    let Ok(corner) = whole else {
+        return None
+    }
+    Some(corner)
+}
+
 /// Asks whether a rectangle at clip-space depth `w` is hidden. Coordinates are `x / w`, `y / w`.
 /// Give the nearest `w` of what is tested. A bad or uncertain input is `Visible`.
 /// A rectangle outside the view is clamped to its border, so test the frustum first.
@@ -1862,22 +1886,7 @@ pub fn test_rect(
     if !float.ge(w, b.near_w) || !float.le(xmin, xmax) || !float.le(ymin, ymax) {
         return Visible
     }
-    let first: F4 = simd.shuffle(simd.splat(xmin), simd.splat(ymax), [0, 4, 1, 5])
-    let second: F4 = simd.shuffle(simd.splat(xmax), simd.splat(ymin), [0, 4, 1, 5])
-    let sides = simd.shuffle(first, second, [0, 1, 4, 5])
-    let zero: F4 = inline.lanes(b.screen, 20)
-    let most: F4 = inline.lanes(b.screen, 16)
-    let at = simd.mul_add(
-        sides,
-        (inline.lanes(b.screen, 8) : F4),
-        (inline.lanes(b.screen, 12) : F4),
-    )
-    let low = simd.select(simd.gt(at, zero), at, zero)
-    let whole: Result[
-        Inline[i32, 4],
-        FloatError,
-    ] = simd.to_int(simd.select(simd.gt(most, low), low, most))
-    let Ok(corner) = whole else {
+    let Some(corner) = lane_rect(b.screen, xmin, ymin, xmax, ymax) else {
         return Visible
     }
     let x0: u64 = int.widen((int.truncate(corner[0]) : u32))
@@ -1995,6 +2004,21 @@ pub fn test_box(
     to_clip_space: math3d.Mat4,
     box: math3d.Aabb,
 ) -> Visibility noalloc {
+    let Some(r) = project_box(to_clip_space, box, b.near_w) else {
+        return Visible
+    }
+    test_rect(b, r.xmin, r.ymin, r.xmax, r.ymax, r.w)
+}
+
+type Rect {
+    xmin: f32,
+    ymin: f32,
+    xmax: f32,
+    ymax: f32,
+    w: f32,
+}
+
+fn project_box(to_clip_space: math3d.Mat4, box: math3d.Aabb, near_w: f32) -> Option[Rect] noalloc {
     let m = to_clip_space
     let x: Inline[
         F4,
@@ -2018,8 +2042,8 @@ pub fn test_box(
     for i in 0u64 .. 8u64 {
         let v = simd.add(simd.add(x[i & 1], y[(i >> 1) & 1]), z[(i >> 2) & 1])
         let w = simd.extract(v, 3)
-        if !float.ge(w, b.near_w) {
-            return Visible
+        if !float.ge(w, near_w) {
+            return None
         }
         let p = simd.div(v, simd.splat(w))
         low = simd.select(simd.gt(low, p), p, low)
@@ -2030,14 +2054,13 @@ pub fn test_box(
         }
     }
     if !std.float.is_finite(simd.extract(sum, 0)) || !std.float.is_finite(simd.extract(sum, 1)) {
-        return Visible
+        return None
     }
-    test_rect(
-        b,
-        simd.extract(low, 0) - BOX_MARGIN,
-        simd.extract(low, 1) - BOX_MARGIN,
-        simd.extract(high, 0) + BOX_MARGIN,
-        simd.extract(high, 1) + BOX_MARGIN,
-        nearest * BOX_NEARER,
-    )
+    Some(Rect(
+        xmin: simd.extract(low, 0) - BOX_MARGIN,
+        ymin: simd.extract(low, 1) - BOX_MARGIN,
+        xmax: simd.extract(high, 0) + BOX_MARGIN,
+        ymax: simd.extract(high, 1) + BOX_MARGIN,
+        w: nearest * BOX_NEARER,
+    ))
 }

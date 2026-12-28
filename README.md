@@ -18,6 +18,23 @@ Deterministic single-precision (`f32`) 3D math, geometric queries, spatial struc
 - `occlusion`: Conservative occlusion culling on the CPU. `new` makes a reusable depth buffer. Each frame, `clear` it, draw solid shapes with `render_triangles` (`push_box` adds the sides of a box that face the eye), then ask `test_box` or `test_rect`. Only `Occluded` permits dropping a draw; an uncertain answer is `Visible`. Draw only what is solid at that moment. A port of Intel's Masked Software Occlusion Culling, under `LICENSE-MASKED-OCCLUSION`.
 - `pack`: Little-endian IEEE 754 `f32` writers and readers into/from `Bytes` for GPU vertex and uniform buffers.
 
+## Moving boxes and hierarchical depth
+
+Use `dynamic_bvh.new(capacity)` for finite ordered boxes with unique IDs in
+`0 .. capacity`. Keep the handle returned by `insert` for `update` and `remove`.
+Handles belong to their tree and expire on removal or clear. `set_many`
+upserts indexed boxes and refits once. A rejected batch changes nothing.
+
+Pass a reusable `dynamic_bvh.Stack` and a list filled to at least the live count
+to `query_aabb`, `query_frustum` or `query_ray`. Read the returned prefix in
+deterministic tree order. `query_pairs` also takes a pair buffer. It writes each
+overlap once as `(smaller_id << 32) | larger_id`. Discard the prefix on
+`ShortOutput`. All edits and queries after construction are `noalloc`.
+
+Capture `occlusion.hiz(buffer)` after rendering. Call `refresh_hiz` for each
+new frame before using `test_hiz_rect` or `test_hiz_box`. Each query reads at
+most four cells. A partially covered cell may leave a hidden object visible.
+
 ## Animation and skinning
 
 The workspace member [hirsel.ai/anim](anim) depends only on math3d. Build an
@@ -32,6 +49,18 @@ in place with weights in [0, 1]. An empty mask affects every joint. Additive
 layers use a reference pose and local rotation differences. `anim.root_motion`
 returns the rigid displacement over a forward time interval in the starting
 root frame, including all completed loops.
+
+Use `anim.cursor(clip)` with `sample_with_cursor` for sequential playback.
+Seeking or looping automatically finds the new interval. `anim.compress`
+replaces tracks of three or more keys in place. Times remain exact. The
+payload is 26 bytes per key plus 48 bytes per packed track for the translation
+and scale ranges. `anim.payload_bytes` excludes container overhead.
+
+Each translation and scale component rounds to the nearest of 65536 levels
+within its track range, at most half a step (range / 131070) plus floating-point
+rounding. Constant axes and both endpoints are exact. Smallest-three rotation
+keys use 15 bits per retained coordinate. The largest component is recovered
+from unit length. The sign follows the original arc through half turns.
 
 Build a `skeleton.skin_palette` once with joint indices and inverse bind
 matrices in mesh order. After `skeleton.local_to_model`, pass the model

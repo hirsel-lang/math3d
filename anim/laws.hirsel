@@ -228,3 +228,154 @@ pub fn sample_blend_skin_cross_arch_hashes() -> Result[(), String] {
     }
     Ok(())
 }
+
+fn curved(mode: anim.Interpolation) -> anim.Clip {
+    let mut keys: List[anim.Key] = list.new()
+    for i in 0u64 .. 257 {
+        let x: f32 = float.from_int(i)
+        let y: f32 = float.from_int((i * 43) % 257)
+        let q = math3d.quat.new(x - 128.0, y - 100.0, 90.0 - x * 0.5, 65.0 - y * 0.25)
+        let t = math3d.Transform(
+            translation: math3d.vec3.new(x - 128.0, 0.25, 2.0 * y),
+            rotation: q,
+            scale: math3d.vec3.new(y / 128.0 - 1.0, x / 256.0, 1.0),
+        )
+        list.push(mut keys, anim.Key(time_ns: 7 + i * 10, value: t))
+    }
+    let channel = result.unwrap(anim.track(1, take keys, mode))
+    result.unwrap(anim.clip(3, 2570, [take channel]))
+}
+
+fn rotation_error(a: math3d.Quat, b: math3d.Quat) -> f32 noalloc {
+    let sign = if math3d.quat.dot(a, b) < 0.0f32 {
+        -1.0f32
+    } else {
+        1.0f32
+    }
+    math3d
+        .quat
+        .length(math3d.quat.new(
+        a.x - sign * b.x,
+        a.y - sign * b.y,
+        a.z - sign * b.z,
+        a.w - sign * b.w,
+    ))
+}
+
+fn max_error(a: f32, b: f32) -> f32 noalloc {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn measure_compression() -> (f32, f32, f32) {
+    let rig = result.unwrap(math3d.skeleton.build([math3d.skeleton.NO_PARENT, 0, 1]))
+    let rest = math3d.skeleton.pose(rig)
+    let mut reference = math3d.skeleton.pose(rig)
+    let mut got = math3d.skeleton.pose(rig)
+    let mut position = 0.0f32
+    let mut size = 0.0f32
+    let mut turn = 0.0f32
+    for mode in [anim.Linear, anim.Step] {
+        let original = curved(mode)
+        let mut packed = curved(mode)
+        assert(anim.payload_bytes(original) == 12336)
+        anim.compress(mut packed)
+        anim.compress(mut packed)
+        assert(anim.payload_bytes(packed) == 6730)
+        let mut cursor = anim.cursor(packed)
+        for t in 0u64 .. 2571 {
+            result.unwrap(anim.sample(original, t, anim.Clamp, rest, mut reference))
+            result.unwrap(anim.sample_with_cursor(packed, t, anim.Clamp, rest, mut got, mut cursor))
+            let a = read(reference, 1)
+            let b = read(got, 1)
+            let x = float.abs(a.translation.x - b.translation.x)
+            let z = float.abs(a.translation.z - b.translation.z)
+            let sx = float.abs(a.scale.x - b.scale.x)
+            let sy = float.abs(a.scale.y - b.scale.y)
+            let chord = rotation_error(a.rotation, b.rotation)
+            position = max_error(position, max_error(x, z))
+            size = max_error(size, max_error(sx, sy))
+            turn = max_error(turn, chord)
+            assert(float.eq(b.translation.y, 0.25) && float.eq(b.scale.z, 1.0))
+            assert(x <= 256.0 / 131070.0 + 0.000016 && z <= 512.0 / 131070.0 + 0.000062)
+            assert(sx <= 2.0 / 131070.0 + 0.00000024 && sy <= 1.0 / 131070.0 + 0.00000012)
+            assert(chord <= 0.00016)
+            if t % 10 == 7 {
+                assert(chord <= 0.000076)
+                assert(float.abs(math3d.quat.length(b.rotation) - 1.0) <= 0.00000024)
+            }
+        }
+    }
+    (position, size, turn)
+}
+
+@test
+pub fn quantized_keys_and_interpolation_stay_within_bounds() {
+    let (position, size, turn) = measure_compression()
+    assert(position > 0.003 && size > 0.00001 && turn > 0.00001)
+}
+
+@test
+pub fn cursor_matches_seeks_wraps_and_half_turns() {
+    let rig = result.unwrap(math3d.skeleton.build([math3d.skeleton.NO_PARENT, 0, 1]))
+    let mut rest = math3d.skeleton.pose(rig)
+    result
+        .unwrap(math3d.skeleton.set_joint(
+        mut rest,
+        2,
+        x_axis(9.0),
+        math3d.quat.identity(),
+        math3d.vec3.one(),
+    ))
+    let mut reference = math3d.skeleton.pose(rig)
+    let mut got = math3d.skeleton.pose(rig)
+    let mut c = curved(anim.Step)
+    let mut cursor = anim.cursor(c)
+    let still = result
+        .unwrap(anim.clip(
+        3,
+        0,
+        [result.unwrap(anim.track(1, [key(0, 5.0, math3d.quat.identity())], anim.Linear))],
+    ))
+    for compressed in [false, true] {
+        if compressed {
+            anim.compress(mut c)
+        }
+        for t in [
+            0u64,
+            6u64,
+            7u64,
+            16u64,
+            17u64,
+            2567u64,
+            2570u64,
+            2597u64,
+            8u64,
+            177u64,
+            177u64,
+            5180u64,
+            0xffffffffffffffffu64,
+        ] {
+            for mode in [anim.Clamp, anim.Loop] {
+                result.unwrap(anim.sample(c, t, mode, rest, mut reference))
+                result.unwrap(anim.sample_with_cursor(c, t, mode, rest, mut got, mut cursor))
+                assert(pose_hash(got) == pose_hash(reference))
+                assert(float.eq(read(got, 2).translation.x, 9.0))
+            }
+        }
+        result.unwrap(anim.sample_with_cursor(still, 900, anim.Loop, rest, mut got, mut cursor))
+        assert(float.eq(read(got, 1).translation.x, 5.0))
+    }
+    let q = math3d.quat.identity()
+    let half = math3d.quat.new(-1.0, 0.0, 0.0, 0.000001)
+    let track = result
+        .unwrap(anim.track(0, [key(0, 0.0, q), key(10, 1.0, half), key(20, 2.0, q)], anim.Linear))
+    let mut arc = result.unwrap(anim.clip(3, 20, [take track, stride(1)]))
+    result.unwrap(anim.sample(arc, 5, anim.Clamp, rest, mut reference))
+    anim.compress(mut arc)
+    result.unwrap(anim.sample_with_cursor(arc, 5, anim.Clamp, rest, mut got, mut cursor))
+    assert(rotation_error(read(got, 0).rotation, read(reference, 0).rotation) < 0.00001)
+}

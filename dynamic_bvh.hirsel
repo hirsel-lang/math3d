@@ -1,0 +1,659 @@
+//! A packed four-way tree for mutable, caller-indexed boxes.
+
+type Lane = Simd[f32, 4]
+
+/// One root plus three pending siblings per descent for at most 16 levels.
+pub type Stack = Inline[u64, 46]
+
+pub type Error: key = BadIndex | Occupied | InvalidBounds | InvalidHandle | ShortOutput
+
+pub opaque type Handle {
+    id: u32,
+    generation: u64,
+}
+
+type Entry {
+    bounds: math3d.Aabb,
+    slot: u32,
+    generation: u64,
+}
+
+const UNUSED: u32 = 0xffffffffu32
+
+const EMPTY_NODE: Node = Node(
+    box: [
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+        -INFINITY,
+    ],
+)
+
+const INFINITY: f32 = float.from_bits32(0x7f80_0000u32)
+
+// Rebuild a tree after this many updates per box it holds.
+const STALE_LIMIT: u64 = 8
+
+// Four lanes of min x, y, z and max x, y, z. An unused lane is an inverted box.
+type Node {
+    box: Inline[f32, 24],
+}
+
+pub opaque type Tree {
+    entries: List[Entry],
+    nodes: List[Node],
+    slots: List[u32],
+    keys: List[f32],
+    first: Inline[u64, 17],
+    top: u32,
+    count: u64,
+    stale: u64,
+}
+
+pub fn empty() -> Tree noalloc {
+    Tree(
+        entries: list.new(),
+        nodes: list.new(),
+        slots: list.new(),
+        keys: list.new(),
+        first: [0u64; 17],
+        top: 0u32,
+        count: 0,
+        stale: 0,
+    )
+}
+
+/// IDs are unique indices below capacity. All mutation and query storage is reusable.
+pub fn new(capacity: u32) -> Tree {
+    let cap: u64 = int.widen(capacity)
+    let mut first: Inline[u64, 17] = [0u64; 17]
+    let mut nodes = 0u64
+    let mut width = cap
+    let mut level = 0u64
+    loop {
+        width = (width + 3) / 4
+        first[level] = nodes
+        nodes += width
+        level += 1
+        if width <= 1 {
+            break
+        }
+    }
+    let mut tree = empty()
+    tree.first = first
+    let zero = math3d.Aabb(min: vec3.zero(), max: vec3.zero())
+    tree.entries = list.filled(cap, Entry(bounds: zero, slot: UNUSED, generation: 0))
+    tree.keys = list.filled(cap, 0.0f32)
+    tree.nodes = list.filled(nodes, EMPTY_NODE)
+    tree.slots = list.filled(cap, 0u32)
+    take tree
+}
+
+pub fn len(tree: Tree) -> u64 noalloc {
+    tree.count
+}
+
+pub fn handle(tree: Tree, id: u32) -> Option[Handle] noalloc {
+    if int.widen(id) >= list.len(tree.entries) || tree.entries[id].slot == UNUSED {
+        return None
+    }
+    Some(Handle(id, generation: tree.entries[id].generation))
+}
+
+fn current(tree: Tree, h: Handle) -> bool noalloc {
+    tree.entries[h.id].slot != UNUSED && tree.entries[h.id].generation == h.generation
+}
+
+pub fn bounds(tree: Tree, h: Handle) -> Option[math3d.Aabb] noalloc {
+    if int.widen(h.id) < list.len(tree.entries) && current(tree, h) {
+        return Some(tree.entries[h.id].bounds)
+    }
+    None
+}
+
+fn set_box(mut tree: Tree, node: u64, lane: u64, lo: math3d.Vec3, hi: math3d.Vec3) noalloc {
+    tree.nodes[node].box[lane] = lo.x
+    tree.nodes[node].box[lane + 4] = lo.y
+    tree.nodes[node].box[lane + 8] = lo.z
+    tree.nodes[node].box[lane + 12] = hi.x
+    tree.nodes[node].box[lane + 16] = hi.y
+    tree.nodes[node].box[lane + 20] = hi.z
+}
+
+fn corners(x: Lane, y: Lane, z: Lane) -> math3d.Mat4 noalloc {
+    let a = simd.shuffle(x, y, [0, 4, 1, 5])
+    let b = simd.shuffle(x, y, [2, 6, 3, 7])
+    let c = simd.shuffle(z, z, [0, 4, 1, 5])
+    let d = simd.shuffle(z, z, [2, 6, 3, 7])
+    math3d.Mat4(
+        x: simd.shuffle(a, c, [0, 1, 4, 5]),
+        y: simd.shuffle(a, c, [2, 3, 6, 7]),
+        z: simd.shuffle(b, d, [0, 1, 4, 5]),
+        w: simd.shuffle(b, d, [2, 3, 6, 7]),
+    )
+}
+
+fn lower(a: Lane, b: Lane) -> Lane noalloc {
+    simd.select(simd.lt(a, b), a, b)
+}
+
+fn higher(a: Lane, b: Lane) -> Lane noalloc {
+    simd.select(simd.gt(a, b), a, b)
+}
+
+fn refit_node(mut tree: Tree, level: u64, k: u64) noalloc {
+    let box = view tree.nodes[tree.first[level] + k].box
+    let low = corners(inline.lanes(box, 0), inline.lanes(box, 4), inline.lanes(box, 8))
+    let high = corners(inline.lanes(box, 12), inline.lanes(box, 16), inline.lanes(box, 20))
+    let a = lower(lower(low.x, low.y), lower(low.z, low.w))
+    let b = higher(higher(high.x, high.y), higher(high.z, high.w))
+    let lo = vec3.new(simd.extract(a, 0), simd.extract(a, 1), simd.extract(a, 2))
+    let hi = vec3.new(simd.extract(b, 0), simd.extract(b, 1), simd.extract(b, 2))
+    let parent = tree.first[level + 1] + k / 4
+    set_box(mut tree, parent, k % 4, lo, hi)
+}
+
+fn refit(mut tree: Tree) noalloc {
+    let mut nodes = (tree.count + 3) / 4
+    for level in 0u64 .. int.widen(tree.top) {
+        for k in 0u64 .. nodes {
+            refit_node(mut tree, level, k)
+        }
+        nodes = (nodes + 3) / 4
+    }
+}
+
+fn refit_path(mut tree: Tree, slot: u64) noalloc {
+    let mut k = slot / 4
+    for level in 0u64 .. int.widen(tree.top) {
+        refit_node(mut tree, level, k)
+        k /= 4
+    }
+}
+
+fn center_on(r: math3d.Aabb, axis: u32) -> f32 noalloc {
+    match axis {
+        0u32 => r.min.x + r.max.x,
+        1u32 => r.min.y + r.max.y,
+        _ => r.min.z + r.max.z,
+    }
+}
+
+// Move the lowest boxes along the longest axis of `slots[start .. end]` before `middle`.
+fn split(
+    mut slots: List[u32],
+    mut keys: List[f32],
+    records: List[Entry],
+    start: u64,
+    end: u64,
+    middle: u64,
+) noalloc {
+    let first = records[slots[start]].bounds
+    let mut lo = vec3.add(first.min, first.max)
+    let mut hi = lo
+    for at in start + 1 .. end {
+        let r = records[slots[at]].bounds
+        let c = vec3.add(r.min, r.max)
+        lo = vec3.min(lo, c)
+        hi = vec3.max(hi, c)
+    }
+    let size = vec3.sub(hi, lo)
+    let axis: u32 = if float.ge(size.x, size.y) && float.ge(size.x, size.z) {
+        0u32
+    } else if float.ge(size.y, size.z) {
+        1u32
+    } else {
+        2u32
+    }
+    for at in start .. end {
+        keys[at] = center_on(records[slots[at]].bounds, axis)
+    }
+    let mut from = start
+    let mut to = end
+    while from + 1 < to {
+        let pivot = keys[(from + to) / 2]
+        let mut i = from
+        let mut j = to
+        while i < j {
+            while float.lt(keys[i], pivot) {
+                i += 1
+            }
+            while float.lt(pivot, keys[j - 1]) {
+                j -= 1
+            }
+            if i < j {
+                j -= 1
+                let key = keys[i]
+                keys[i] = keys[j]
+                keys[j] = key
+                let slot = slots[i]
+                slots[i] = slots[j]
+                slots[j] = slot
+                i += 1
+            }
+        }
+        if middle < j {
+            to = j
+        } else if middle >= i {
+            from = i
+        } else {
+            break
+        }
+    }
+}
+
+fn rebuild(mut tree: Tree) noalloc {
+    let n = tree.count
+    tree.stale = 0
+    tree.top = 0u32
+    let mut width = 4u64
+    while width < n {
+        width *= 4
+        tree.top += 1u32
+    }
+    while width > 4 {
+        let q = width / 4
+        let mut start = 0u64
+        while start + q < n {
+            let mut end = start + width
+            if end > n {
+                end = n
+            }
+            if start + 2 * q < end {
+                split(mut tree.slots, mut tree.keys, tree.entries, start, end, start + 2 * q)
+                split(mut tree.slots, mut tree.keys, tree.entries, start, start + 2 * q, start + q)
+                if start + 3 * q < end {
+                    split(
+                        mut tree.slots,
+                        mut tree.keys,
+                        tree.entries,
+                        start + 2 * q,
+                        end,
+                        start + 3 * q,
+                    )
+                }
+            } else {
+                split(mut tree.slots, mut tree.keys, tree.entries, start, end, start + q)
+            }
+            start += width
+        }
+        width = q
+    }
+    let mut nodes = (n + 3) / 4
+    for level in 0u64 .. int.widen(tree.top) + 1 {
+        for k in 0u64 .. nodes {
+            let node = tree.first[level] + k
+            tree.nodes[node] = EMPTY_NODE
+        }
+        nodes = (nodes + 3) / 4
+    }
+    for slot in 0u64 .. n {
+        let i = tree.slots[slot]
+        tree.entries[i].slot = int.truncate(slot)
+        let r = tree.entries[i].bounds
+        set_box(mut tree, slot / 4, slot % 4, r.min, r.max)
+    }
+    refit(mut tree)
+}
+
+fn valid(box: math3d.Aabb) -> bool noalloc {
+    vec3.is_finite(box.min)
+        && vec3.is_finite(box.max)
+        && box.min.x <= box.max.x
+        && box.min.y <= box.max.y
+        && box.min.z <= box.max.z
+}
+
+fn write(mut tree: Tree, id: u32, box: math3d.Aabb) noalloc {
+    if tree.entries[id].slot == UNUSED {
+        let slot = tree.count
+        tree.slots[slot] = id
+        tree.entries[id].slot = int.truncate(slot)
+        tree.count += 1
+        tree.stale += STALE_LIMIT * 2
+        let mut k = slot
+        for level in 0u64 .. int.widen(tree.top) + 1 {
+            if k % 4 != 0 {
+                break
+            }
+            k /= 4
+            tree.nodes[tree.first[level] + k] = EMPTY_NODE
+        }
+    }
+    tree.entries[id].bounds = box
+    let slot: u64 = int.widen(tree.entries[id].slot)
+    set_box(mut tree, slot / 4, slot % 4, box.min, box.max)
+    tree.stale += 1
+}
+
+fn needs_rebuild(tree: Tree) -> bool noalloc {
+    tree.stale > STALE_LIMIT * tree.count || tree.count > (4u64 << int.widen(2u32 * tree.top))
+}
+
+fn put(mut tree: Tree, id: u32, box: math3d.Aabb) -> Result[(), Error] noalloc {
+    if !valid(box) {
+        return Error(InvalidBounds)
+    }
+    write(mut tree, id, box)
+    if needs_rebuild(tree) {
+        rebuild(mut tree)
+    } else {
+        let slot: u64 = int.widen(tree.entries[id].slot)
+        refit_path(mut tree, slot)
+    }
+    Ok(())
+}
+
+pub fn insert(mut tree: Tree, id: u32, box: math3d.Aabb) -> Result[Handle, Error] noalloc {
+    if int.widen(id) >= list.len(tree.entries) {
+        return Error(BadIndex)
+    }
+    if tree.entries[id].slot != UNUSED {
+        return Error(Occupied)
+    }
+    put(mut tree, id, box)?
+    Ok(Handle(id, generation: tree.entries[id].generation))
+}
+
+pub fn update(mut tree: Tree, h: Handle, box: math3d.Aabb) -> Result[(), Error] noalloc {
+    if int.widen(h.id) >= list.len(tree.entries) || !current(tree, h) {
+        return Error(InvalidHandle)
+    }
+    put(mut tree, h.id, box)
+}
+
+/// Insert or move a batch and refit once. Invalid input changes nothing. Last write wins.
+pub fn set_many(mut tree: Tree, items: View[List[math3d.BvhItem]]) -> Result[(), Error] noalloc {
+    let count = list.len(items)
+    if count == 0 {
+        return Ok(())
+    }
+    for item in items {
+        if int.widen(item.id) >= list.len(tree.entries) {
+            return Error(BadIndex)
+        }
+        if !valid(item.bounds) {
+            return Error(InvalidBounds)
+        }
+    }
+    for item in items {
+        write(mut tree, item.id, item.bounds)
+    }
+    if needs_rebuild(tree) {
+        rebuild(mut tree)
+    } else if count * int.widen(tree.top) > tree.count / 3 {
+        refit(mut tree)
+    } else {
+        for item in items {
+            let slot: u64 = int.widen(tree.entries[item.id].slot)
+            refit_path(mut tree, slot)
+        }
+    }
+    Ok(())
+}
+
+fn retire(mut entry: Entry) noalloc {
+    entry.slot = UNUSED
+    entry.generation += 1
+}
+
+pub fn clear(mut tree: Tree) noalloc {
+    for slot in 0u64 .. tree.count {
+        retire(mut tree.entries[tree.slots[slot]])
+    }
+    tree.count = 0
+    tree.top = 0u32
+    tree.stale = 0
+}
+
+pub fn remove(mut tree: Tree, h: Handle) -> Result[(), Error] noalloc {
+    if int.widen(h.id) >= list.len(tree.entries) || !current(tree, h) {
+        return Error(InvalidHandle)
+    }
+    let slot: u64 = int.widen(tree.entries[h.id].slot)
+    retire(mut tree.entries[h.id])
+    tree.count -= 1
+    let last = tree.count
+    let inf = vec3.new(INFINITY, INFINITY, INFINITY)
+    set_box(mut tree, last / 4, last % 4, inf, vec3.neg(inf))
+    refit_path(mut tree, last)
+    if slot != last {
+        let id = tree.slots[last]
+        tree.slots[slot] = id
+        tree.entries[id].slot = int.truncate(slot)
+        let box = tree.entries[id].bounds
+        set_box(mut tree, slot / 4, slot % 4, box.min, box.max)
+        refit_path(mut tree, slot)
+    }
+    tree.stale += 1
+    if tree.count == 0 {
+        tree.top = 0u32
+        tree.stale = 0
+    } else if tree.top > 0u32 && tree.count <= (1u64 << int.widen(2u32 * tree.top)) {
+        rebuild(mut tree)
+    }
+    Ok(())
+}
+
+fn overlaps(
+    tree: Tree,
+    lo: math3d.Vec3,
+    hi: math3d.Vec3,
+    mut hits: List[u32],
+    mut stack: Stack,
+) -> u64 noalloc {
+    if tree.count == 0 {
+        return 0
+    }
+    let lo_x: Lane = simd.splat(lo.x)
+    let lo_y: Lane = simd.splat(lo.y)
+    let lo_z: Lane = simd.splat(lo.z)
+    let hi_x: Lane = simd.splat(hi.x)
+    let hi_y: Lane = simd.splat(hi.y)
+    let hi_z: Lane = simd.splat(hi.z)
+    let mut found = 0u64
+    // One entry per pending node. A u32 item count needs at most 16 levels and
+    // 1 + 3 * 15 pending nodes. Keep the whole node index below its level.
+    stack[0] = int.widen(tree.top) << 32u64
+    let mut depth = 1u64
+    while depth > 0 {
+        depth -= 1
+        let entry = stack[depth]
+        let level = entry >> 32u64
+        let k: u64 = entry & 0xffff_ffffu64
+        let box = view tree.nodes[tree.first[level] + k].box
+        let min_x: Lane = inline.lanes(box, 0u64)
+        let min_y: Lane = inline.lanes(box, 4u64)
+        let min_z: Lane = inline.lanes(box, 8u64)
+        let max_x: Lane = inline.lanes(box, 12u64)
+        let max_y: Lane = inline.lanes(box, 16u64)
+        let max_z: Lane = inline.lanes(box, 20u64)
+        let mut mask = simd.bitmask(
+            simd.le(min_x, hi_x)
+                & simd.ge(max_x, lo_x)
+                & simd.le(min_y, hi_y)
+                & simd.ge(max_y, lo_y)
+                & simd.le(min_z, hi_z)
+                & simd.ge(max_z, lo_z)
+                & simd.le(min_x, max_x),
+        )
+        if level == 0u64 {
+            while mask != 0 {
+                let child = 4 * k + int.widen(int.trailing_zeros(mask))
+                mask = mask & (mask - 1)
+                hits[found] = tree.slots[child]
+                found += 1
+            }
+        } else {
+            let next_level = (level - 1u64) << 32u64
+            while mask != 0 {
+                let child = 4 * k + int.widen(int.trailing_zeros(mask))
+                mask = mask & (mask - 1)
+                stack[depth] = next_level | child
+                depth += 1
+            }
+        }
+    }
+    found
+}
+
+/// Queries visit children in deterministic depth-first order, high blocks first and low
+/// leaf lanes first. Provide one output slot per live ID and read the returned prefix.
+pub fn query_aabb(
+    tree: Tree,
+    box: math3d.Aabb,
+    mut hits: List[u32],
+    mut stack: Stack,
+) -> Result[u64, Error] noalloc {
+    if list.len(hits) < tree.count {
+        return Error(ShortOutput)
+    }
+    if !(box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z) {
+        return Error(InvalidBounds)
+    }
+    Ok(overlaps(tree, box.min, box.max, mut hits, mut stack))
+}
+
+type Probe = Segment(math3d.Ray, f32, f32) | Planes(math3d.Frustum)
+
+fn cast[T: plain](
+    tree: Tree,
+    probe: Probe,
+    mut hits: List[T],
+    mut stack: Stack,
+    hit: fn(u32, f32) -> T noalloc,
+) -> Result[u64, Error] noalloc {
+    if list.len(hits) < tree.count {
+        return Error(ShortOutput)
+    }
+    if tree.count == 0 {
+        return Ok(0)
+    }
+    stack[0] = int.widen(tree.top) << 32u64
+    let mut depth = 1u64
+    let mut found = 0u64
+    while depth > 0 {
+        depth -= 1
+        let entry = stack[depth]
+        let level = entry >> 32u64
+        let k = entry & 0xffff_ffffu64
+        let b = view tree.nodes[tree.first[level] + k].box
+        for lane in 0u64 .. 4 {
+            if b[lane] > b[lane + 12] {
+                continue
+            }
+            let box = math3d.Aabb(
+                min: vec3.new(b[lane], b[lane + 4], b[lane + 8]),
+                max: vec3.new(b[lane + 12], b[lane + 16], b[lane + 20]),
+            )
+            let t = match probe {
+                Segment(ray, start, end) => {
+                    let Some(interval) = query.ray_aabb(ray, box, start, end) else {
+                        continue
+                    }
+                    interval.t_min
+                },
+                Planes(f) => {
+                    if !query.frustum_intersects_aabb(f, box) {
+                        continue
+                    }
+                    0.0f32
+                },
+            }
+            let child = 4 * k + lane
+            if level == 0 {
+                hits[found] = hit(tree.slots[child], t)
+                found += 1
+            } else {
+                stack[depth] = ((level - 1) << 32u64) | child
+                depth += 1
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub fn query_frustum(
+    tree: Tree,
+    frustum: math3d.Frustum,
+    mut hits: List[u32],
+    mut stack: Stack,
+) -> Result[u64, Error] noalloc {
+    cast(
+        tree,
+        Planes(frustum),
+        mut hits,
+        mut stack,
+        fn(id: u32, t: f32) -> u32 noalloc {
+            id
+        },
+    )
+}
+
+pub fn query_ray(
+    tree: Tree,
+    ray: math3d.Ray,
+    t_min: f32,
+    t_max: f32,
+    mut hits: List[math3d.RayHit],
+    mut stack: Stack,
+) -> Result[u64, Error] noalloc {
+    cast(
+        tree,
+        Segment(ray, t_min, t_max),
+        mut hits,
+        mut stack,
+        fn(id: u32, t: f32) -> math3d.RayHit noalloc {
+            math3d.RayHit(t, id)
+        },
+    )
+}
+
+/// Emit each unordered overlap once, smaller ID in the high word. On ShortOutput discard the prefix.
+pub fn query_pairs(
+    tree: Tree,
+    mut pairs: List[u64],
+    mut hits: List[u32],
+    mut stack: Stack,
+) -> Result[u64, Error] noalloc {
+    if list.len(hits) < tree.count {
+        return Error(ShortOutput)
+    }
+    let mut count = 0u64
+    for slot in 0u64 .. tree.count {
+        let i = tree.slots[slot]
+        let box = tree.entries[i].bounds
+        let n = overlaps(tree, box.min, box.max, mut hits, mut stack)
+        for k in 0u64 .. n {
+            let j = hits[k]
+            if j > i {
+                if count == list.len(pairs) {
+                    return Error(ShortOutput)
+                }
+                pairs[count] = ((int.widen(i) : u64) << 32u64) | int.widen(j)
+                count += 1
+            }
+        }
+    }
+    Ok(count)
+}

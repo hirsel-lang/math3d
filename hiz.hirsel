@@ -1,0 +1,123 @@
+//! Hierarchical depth snapshots of the fully covered 8 by 4 pixel lanes.
+
+type Level {
+    start: u64,
+    width: u64,
+    height: u64,
+}
+
+pub opaque type HiZ {
+    levels: List[Level],
+    depth: List[f32],
+    near_w: f32,
+    screen: Inline[f32, 24],
+}
+
+/// Capture the current frame. Reuse this pyramid with refresh_hiz after drawing each frame.
+pub fn hiz(b: OcclusionBuffer) -> HiZ {
+    let mut width: u64 = int.widen(b.width / 8u32)
+    let mut height: u64 = int.widen(b.height / 4u32)
+    let mut levels: List[Level] = list.new()
+    let mut start = 0u64
+    loop {
+        list.push(mut levels, Level(start, width, height))
+        start += width * height
+        if width == 1 && height == 1 {
+            break
+        }
+        width = (width + 1) / 2
+        height = (height + 1) / 2
+    }
+    let mut h = HiZ(
+        levels: take levels,
+        depth: list.filled(start, FAR),
+        near_w: b.near_w,
+        screen: b.screen,
+    )
+    result.unwrap(refresh_hiz(mut h, b))
+    take h
+}
+
+/// Each parent stores the farthest guaranteed occluder across its children.
+/// An uncovered lane keeps every ancestor open. A different resolution leaves the snapshot alone.
+pub fn refresh_hiz(mut h: HiZ, b: OcclusionBuffer) -> Result[(), OcclusionError] noalloc {
+    let base = h.levels[0]
+    if base.width != int.widen(b.width / 8u32) || base.height != int.widen(b.height / 4u32) {
+        return Error(BadResolution)
+    }
+    h.near_w = b.near_w
+    for y in 0u64 .. base.height {
+        let row = (y / 2) * b.tiles_x * 8 + (y & 1)
+        for x in 0u64 .. base.width {
+            h.depth[y * base.width + x] = b.nearest[row + x * 2]
+        }
+    }
+    for i in 1u64 .. list.len(h.levels) {
+        let prev = h.levels[i - 1]
+        let level = h.levels[i]
+        for y in 0u64 .. level.height {
+            let a = prev.start + 2 * y * prev.width
+            let btm = prev.start + order.min(2 * y + 1, prev.height - 1) * prev.width
+            for x in 0u64 .. level.width {
+                let left = 2 * x
+                let right = order.min(left + 1, prev.width - 1)
+                let lo = std.float.min_f32(h.depth[a + left], h.depth[a + right])
+                let hi = std.float.min_f32(h.depth[btm + left], h.depth[btm + right])
+                h.depth[level.start + y * level.width + x] = std.float.min_f32(lo, hi)
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Use the finest mip covering the projected rectangle with at most four cells.
+/// A cell crossing the boundary may keep a hidden draw visible.
+pub fn test_hiz_rect(
+    h: HiZ,
+    xmin: f32,
+    ymin: f32,
+    xmax: f32,
+    ymax: f32,
+    w: f32,
+) -> Visibility noalloc {
+    if !(w >= h.near_w && xmin <= xmax && ymin <= ymax)
+        || !std.float.is_finite(w)
+        || !std.float.is_finite(xmin)
+        || !std.float.is_finite(xmax)
+        || !std.float.is_finite(ymin)
+        || !std.float.is_finite(ymax) {
+        return Visible
+    }
+    let Some(c) = lane_rect(h.screen, xmin, ymin, xmax, ymax) else {
+        return Visible
+    }
+    let mut left: u64 = int.widen((int.truncate(c[0]) : u32))
+    let mut top: u64 = int.widen((int.truncate(c[1]) : u32))
+    let mut right: u64 = int.widen((int.truncate(c[2]) : u32))
+    let mut bottom: u64 = int.widen((int.truncate(c[3]) : u32))
+    let mut i = 0u64
+    while right > left + 1 || bottom > top + 1 {
+        left /= 2
+        right /= 2
+        top /= 2
+        bottom /= 2
+        i += 1
+    }
+    let level = h.levels[i]
+    let z = 1.0f32 / w
+    for y in top .. bottom + 1 {
+        for x in left .. right + 1 {
+            if !float.gt(h.depth[level.start + y * level.width + x], z) {
+                return Visible
+            }
+        }
+    }
+    Occluded
+}
+
+pub fn test_hiz_box(h: HiZ, to_clip_space: math3d.Mat4, box: math3d.Aabb) -> Visibility noalloc {
+    let Some(r) = project_box(to_clip_space, box, h.near_w) else {
+        return Visible
+    }
+    test_hiz_rect(h, r.xmin, r.ymin, r.xmax, r.ymax, r.w)
+}

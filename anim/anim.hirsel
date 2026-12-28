@@ -11,7 +11,8 @@ pub type Key {
 
 pub opaque type Track {
     joint: u64,
-    keys: List[Key],
+    times: List[u64],
+    values: Values,
     interpolation: Interpolation,
 }
 
@@ -29,7 +30,9 @@ pub fn track(
     if list.is_empty(keys) {
         return Error(NoKeys)
     }
-    let mut frames = take keys
+    let frames = take keys
+    let mut times: List[u64] = list.with_capacity(list.len(frames))
+    let mut values: List[math3d.Transform] = list.with_capacity(list.len(frames))
     for i in 0u64 .. list.len(frames) {
         if i > 0 && frames[i].time_ns <= frames[i - 1].time_ns {
             return Error(BadTime)
@@ -37,9 +40,13 @@ pub fn track(
         let Some(value) = math3d.transform.normalized(frames[i].value) else {
             return Error(BadTransform)
         }
-        frames[i].value = value
+        if !math3d.quat.is_unit(value.rotation) {
+            return Error(BadTransform)
+        }
+        list.push(mut times, frames[i].time_ns)
+        list.push(mut values, value)
     }
-    Ok(Track(joint: joint, keys: take frames, interpolation: interpolation))
+    Ok(Track(joint, times: take times, values: Raw(take values), interpolation))
 }
 
 /// A zero-duration clip holds a single instant, even when looped.
@@ -59,7 +66,7 @@ pub fn clip(joints: u64, duration_ns: u64, take tracks: List[Track]) -> Result[C
         if i > 0 && channels[i - 1].joint == c.joint {
             return Error(DuplicateJoint)
         }
-        if c.keys[list.len(c.keys) - 1].time_ns > duration_ns {
+        if c.times[list.len(c.times) - 1] > duration_ns {
             return Error(BadTime)
         }
     }
@@ -74,29 +81,73 @@ pub fn joint_count(clip: Clip) -> u64 noalloc {
     clip.joints
 }
 
-/// Hold outside the key span. At an exact key boundary Step selects the new key.
-pub fn sample_track(track: Track, time_ns: u64) -> math3d.Transform noalloc {
+/// Cache the first key after the last sample on each track. Hints are checked on
+/// every use, so seeking, looping and switching between clips need no reset.
+pub opaque type Cursor {
+    next: List[u64],
+}
+
+pub fn cursor(clip: Clip) -> Cursor {
+    let mut next: List[u64] = list.with_capacity(list.len(clip.tracks))
+    list.fill(mut next, list.len(clip.tracks), 0u64)
+    Cursor(next: take next)
+}
+
+fn upper_bound(times: List[u64], time_ns: u64, hint: u64) -> u64 noalloc {
+    let mut hi = list.len(times)
     let mut lo = 0u64
-    let mut hi = list.len(track.keys)
+    if hint <= hi {
+        if hint > 0 && times[hint - 1] > time_ns {
+            hi = hint - 1
+        } else {
+            if hint == hi || times[hint] > time_ns {
+                return hint
+            }
+            lo = hint + 1
+            if lo == hi || times[lo] > time_ns {
+                return lo
+            }
+        }
+    }
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        if track.keys[mid].time_ns <= time_ns {
+        if times[mid] <= time_ns {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    if lo == 0 {
-        return track.keys[0].value
+    lo
+}
+
+fn evaluate(track: Track, time_ns: u64, next: u64) -> math3d.Transform noalloc {
+    if next == 0 {
+        return value_at(track.values, 0)
     }
-    let a = track.keys[lo - 1]
-    if lo == list.len(track.keys) || a.time_ns == time_ns || track.interpolation == Step {
-        return a.value
+    let a = value_at(track.values, next - 1)
+    let start = track.times[next - 1]
+    if next == list.len(track.times) || start == time_ns || track.interpolation == Step {
+        return a
     }
-    let b = track.keys[lo]
-    let elapsed: f64 = float.from_int(time_ns - a.time_ns)
-    let span: f64 = float.from_int(b.time_ns - a.time_ns)
-    math3d.transform.interpolate(a.value, b.value, float.narrow(elapsed / span))
+    let b = value_at(track.values, next)
+    let elapsed: f64 = float.from_int(time_ns - start)
+    let span: f64 = float.from_int(track.times[next] - start)
+    let t = float.narrow(elapsed / span)
+    match view track.values {
+        Raw(_) => math3d.transform.interpolate(a, b, t),
+        Quantized(
+            _,
+        ) => math3d.Transform(
+            translation: math3d.vec3.lerp(a.translation, b.translation, t),
+            rotation: math3d.quat.slerp_aligned(a.rotation, b.rotation, t),
+            scale: math3d.vec3.lerp(a.scale, b.scale, t),
+        ),
+    }
+}
+
+/// Hold outside the key span. At an exact key boundary Step selects the new key.
+pub fn sample_track(track: Track, time_ns: u64) -> math3d.Transform noalloc {
+    evaluate(track, time_ns, upper_bound(track.times, time_ns, 0))
 }
 
 fn put(mut pose: math3d.skeleton.Pose, joint: u64, t: math3d.Transform) noalloc {
@@ -110,6 +161,18 @@ pub fn sample(
     rest: math3d.skeleton.Pose,
     mut output: math3d.skeleton.Pose,
 ) -> Result[(), Error] noalloc {
+    let mut seek = Cursor(next: list.new())
+    sample_with_cursor(clip, time_ns, playback, rest, mut output, mut seek)
+}
+
+pub fn sample_with_cursor(
+    clip: Clip,
+    time_ns: u64,
+    playback: Playback,
+    rest: math3d.skeleton.Pose,
+    mut output: math3d.skeleton.Pose,
+    mut seek: Cursor,
+) -> Result[(), Error] noalloc {
     if math3d.skeleton.pose_size(rest) != clip.joints
         || math3d.skeleton.pose_size(output) != clip.joints {
         return Error(BadPose)
@@ -122,7 +185,18 @@ pub fn sample(
     let mut index = 0u64
     for j in 0u64 .. clip.joints {
         if index < list.len(clip.tracks) && clip.tracks[index].joint == j {
-            put(mut output, j, sample_track(clip.tracks[index], t))
+            let track = view clip.tracks[index]
+            let cached = index < list.len(seek.next)
+            let hint = if cached {
+                seek.next[index]
+            } else {
+                0u64
+            }
+            let next = upper_bound(track.times, t, hint)
+            if cached {
+                seek.next[index] = next
+            }
+            put(mut output, j, evaluate(track, t, next))
             index += 1
         } else {
             put(mut output, j, result.unwrap(math3d.skeleton.joint(rest, j)))

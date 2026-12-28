@@ -232,3 +232,53 @@ pub fn occlusion_wall_hides_only_what_is_wholly_behind_it() -> Result[(), String
     }
     Ok(())
 }
+
+@test
+pub fn hiz_never_hides_an_open_lane_or_a_near_box() {
+    let mut buffer = result.unwrap(occlusion.new(200u32, 132u32, 0.1))
+    let clip = mat4.perspective_reversed_z_rh(1.5707964, 1.0, 0.1, 100.0)
+    let mut h = occlusion.hiz(buffer)
+    let behind = box_of([-1.0f32, -1.0f32, -21.0f32], [1.0f32, 1.0f32, -20.0f32])
+    let near = box_of([-1.0f32, -1.0f32, -21.0f32], [1.0f32, 1.0f32, -0.01f32])
+    assert(!is_hidden(occlusion.test_hiz_box(h, clip, behind)))
+    for split in [false, true] {
+        let mut vertices: List[Vec3] = list.new()
+        let mut indices: List[u32] = list.new()
+        let gap = if split {
+            1.0f32
+        } else {
+            -1.0f32
+        }
+        for box in [
+            box_of([-12.0f32, -12.0f32, -11.0f32], [-gap, 12.0f32, -10.0f32]),
+            box_of([gap, -12.0f32, -11.0f32], [12.0f32, 12.0f32, -10.0f32]),
+        ] {
+            occlusion.push_box(mut vertices, mut indices, box, vec3.zero())
+        }
+        occlusion.clear(mut buffer)
+        occlusion.render_triangles(mut buffer, clip, vertices, indices)
+        result.unwrap(occlusion.refresh_hiz(mut h, buffer))
+        assert(is_hidden(occlusion.test_hiz_box(h, clip, behind)) == !split)
+        assert(!is_hidden(occlusion.test_hiz_box(h, clip, near)))
+        assert(!is_hidden(occlusion.test_hiz_rect(h, -0.1, -0.1, 0.1, 0.1, 5.0)))
+        assert(!is_hidden(occlusion.test_hiz_rect(h, -0.1, -0.1, 0.1, 0.1, INFINITY)))
+        for x in 0u64 .. 26 {
+            for y in 0u64 .. 34 {
+                let left: f32 = float.from_int(x) * 0.08 - 1.0
+                let low: f32 = float.from_int(y) * 0.06060606 - 1.0
+                for span in [0.0f32, 0.05f32, 0.17f32, 0.45f32, 1.0f32, 2.0f32] {
+                    let right = left + span
+                    let high = low + span
+                    if is_hidden(occlusion.test_hiz_rect(h, left, low, right, high, 20.0)) {
+                        assert(is_hidden(occlusion.test_rect(buffer, left, low, right, high, 20.0)))
+                    }
+                }
+            }
+        }
+    }
+    let other = result.unwrap(occlusion.new(8u32, 4u32, 0.1))
+    assert(result.is_err(occlusion.refresh_hiz(mut h, other)))
+    occlusion.clear(mut buffer)
+    result.unwrap(occlusion.refresh_hiz(mut h, buffer))
+    assert(!is_hidden(occlusion.test_hiz_rect(h, -1.0, -1.0, 1.0, 1.0, 20.0)))
+}
