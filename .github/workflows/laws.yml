@@ -27,12 +27,14 @@ jobs:
       tests: |
         .
         anim
-      floors: '{".": 25, "anim": 4}'
+      floors: '{".": 34, "anim": 6}'
       required: |-
         hirsel.ai/anim@1/laws/sparse_tracks_hold_keys_and_restore_rest
         hirsel.ai/anim@1/laws/root_motion_accumulates_turns_across_wraps
         hirsel.ai/anim@1/laws/damped_step_and_transform_follow_analytic_values
         hirsel.ai/anim@1/laws/sample_blend_skin_cross_arch_hashes
+        hirsel.ai/anim@1/laws/cursor_matches_seeks_wraps_and_half_turns
+        hirsel.ai/anim@1/laws/quantized_keys_and_interpolation_stay_within_bounds
         hirsel.ai/math3d@1/math3d/ray_capsule_matches_exact_rationals
         hirsel.ai/math3d@1/math3d/capsule_box_distance_matches_exact_rationals
         hirsel.ai/math3d@1/math3d/ray_box_interval_matches_exact_rationals
@@ -63,6 +65,10 @@ jobs:
         hirsel.ai/math3d@1/math3d/skeleton_rig_instances_pack_hand_derived_affine_rows
         hirsel.ai/math3d@1/math3d/occlusion_hides_no_side_that_a_pixel_ray_reaches
         hirsel.ai/math3d@1/math3d/occlusion_wall_hides_only_what_is_wholly_behind_it
+        hirsel.ai/math3d@1/math3d/dynamic_tree_edits_match_linear_queries_and_pairs
+        hirsel.ai/math3d@1/math3d/dynamic_tree_rejects_stale_handles_and_partial_writes
+        hirsel.ai/math3d@1/math3d/hiz_never_hides_an_open_lane_or_a_near_box
+        hirsel.ai/math3d@1/math3d/smallest_three_preserves_hemispheres_and_half_steps
 
   macos:
     runs-on: macos-26
