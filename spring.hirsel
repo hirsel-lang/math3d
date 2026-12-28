@@ -1,0 +1,50 @@
+/// Coefficients for a critically damped system with a stationary target.
+pub opaque type Step {
+    position: f64,
+    velocity: f64,
+    slope: f64,
+    decay: f64,
+}
+
+/// Prepare once per timestep. Angular frequency is in radians per second.
+pub fn step(omega: f32, seconds: f32) -> Option[Step] noalloc {
+    if !std.float.is_finite(omega)
+        || !std.float.is_finite(seconds)
+        || omega <= 0.0f32
+        || seconds < 0.0f32 {
+        return None
+    }
+    let w = float.widen(omega)
+    let t = float.widen(seconds)
+    let x = w * t
+    let e = std.float.exp(-x)
+    Some(Step(
+        position: (1.0f64 + x) * e,
+        velocity: t * e,
+        slope: -w * x * e,
+        decay: (1.0f64 - x) * e,
+    ))
+}
+
+/// Return the position and velocity at the end of the step.
+pub fn scalar(s: Step, position: f32, velocity: f32, goal: f32) -> (f32, f32) noalloc {
+    if float.eq(s.velocity, 0.0f64) && float.eq(s.decay, 1.0f64) {
+        return (position, velocity)
+    }
+    let g = float.widen(goal)
+    let d = float.widen(position) - g
+    let v = float.widen(velocity)
+    (float.narrow(g + d * s.position + v * s.velocity), float.narrow(d * s.slope + v * s.decay))
+}
+
+pub fn vector(
+    s: Step,
+    position: math3d.Vec3,
+    velocity: math3d.Vec3,
+    goal: math3d.Vec3,
+) -> (math3d.Vec3, math3d.Vec3) noalloc {
+    let (x, dx) = scalar(s, position.x, velocity.x, goal.x)
+    let (y, dy) = scalar(s, position.y, velocity.y, goal.y)
+    let (z, dz) = scalar(s, position.z, velocity.z, goal.z)
+    (vec3.new(x, y, z), vec3.new(dx, dy, dz))
+}

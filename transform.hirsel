@@ -1,0 +1,61 @@
+pub fn identity() -> math3d.Transform noalloc {
+    math3d.Transform(translation: vec3.zero(), rotation: quat.identity(), scale: vec3.one())
+}
+
+pub fn matrix(t: math3d.Transform) -> math3d.Mat4 noalloc {
+    mat4.from_trs(t.translation, t.rotation, t.scale)
+}
+
+/// A rotated child under a nonuniform scale can produce shear. Keep the full matrix.
+pub fn compose(parent: math3d.Transform, child: math3d.Transform) -> math3d.Mat4 noalloc {
+    mat4.mul(matrix(parent), matrix(child))
+}
+
+pub fn point(t: math3d.Transform, p: math3d.Vec3) -> math3d.Vec3 noalloc {
+    vec3.add(t.translation, quat.rotate_vec3(t.rotation, vec3.mul(t.scale, p)))
+}
+
+pub fn normalized(t: math3d.Transform) -> Option[math3d.Transform] noalloc {
+    if !vec3.is_finite(t.translation) || !vec3.is_finite(t.scale) {
+        return None
+    }
+    let Some(q) = quat.try_normalize(t.rotation) else {
+        return None
+    }
+    let flip = q.w < 0.0f32
+        || (
+            float.eq(q.w, 0.0f32)
+                && (
+                    q.x < 0.0f32
+                        || (
+                            float.eq(q.x, 0.0f32)
+                                && (q.y < 0.0f32 || (float.eq(q.y, 0.0f32) && q.z < 0.0f32))
+                        )
+                )
+        )
+    let u = if flip {
+        quat.new(-q.x, -q.y, -q.z, -q.w)
+    } else {
+        q
+    }
+    Some(math3d.Transform(
+        translation: t.translation,
+        rotation: quat.new(u.x + 0.0f32, u.y + 0.0f32, u.z + 0.0f32, u.w + 0.0f32),
+        scale: t.scale,
+    ))
+}
+
+/// Interpolates translation and scale linearly and rotation along the shorter arc.
+pub fn interpolate(a: math3d.Transform, b: math3d.Transform, t: f32) -> math3d.Transform noalloc {
+    if t <= 0.0f32 {
+        return a
+    }
+    if t >= 1.0f32 {
+        return b
+    }
+    math3d.Transform(
+        translation: vec3.lerp(a.translation, b.translation, t),
+        rotation: quat.slerp(a.rotation, b.rotation, t),
+        scale: vec3.lerp(a.scale, b.scale, t),
+    )
+}

@@ -21,8 +21,18 @@ jobs:
     with:
       seed: bootstrap-688238b0
       seed-sha256: a4923efb721d9ef6a569c99ac7fba2e10152994e987bd0373b5c72e8a4523c5e
-      floors: '{".": 25}'
+      paths: |
+        .
+        anim
+      tests: |
+        .
+        anim
+      floors: '{".": 25, "anim": 4}'
       required: |-
+        hirsel.ai/anim@1/laws/sparse_tracks_hold_keys_and_restore_rest
+        hirsel.ai/anim@1/laws/root_motion_accumulates_turns_across_wraps
+        hirsel.ai/anim@1/laws/damped_step_and_transform_follow_analytic_values
+        hirsel.ai/anim@1/laws/sample_blend_skin_cross_arch_hashes
         hirsel.ai/math3d@1/math3d/ray_capsule_matches_exact_rationals
         hirsel.ai/math3d@1/math3d/capsule_box_distance_matches_exact_rationals
         hirsel.ai/math3d@1/math3d/ray_box_interval_matches_exact_rationals
@@ -70,4 +80,6 @@ jobs:
       - name: Run the laws on Apple silicon
         env:
           STORE: ${{ steps.store.outputs.path }}
-        run: hirsel test . --all --frozen --package-store "$STORE" --test-timeout 300 -j 2
+        run: |
+          hirsel test . --all --frozen --package-store "$STORE" --test-timeout 300 -j 2
+          hirsel test anim --all --frozen --package-store "$STORE" --test-timeout 300 -j 2

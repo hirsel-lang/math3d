@@ -1,0 +1,301 @@
+pub type Interpolation: key = Step | Linear
+
+pub type Playback: key = Clamp | Loop
+
+pub type Error = NoKeys | BadTime | BadTransform | BadJoint | DuplicateJoint | BadPose | BadWeight
+
+pub type Key {
+    time_ns: u64,
+    value: math3d.Transform,
+}
+
+pub opaque type Track {
+    joint: u64,
+    keys: List[Key],
+    interpolation: Interpolation,
+}
+
+pub opaque type Clip {
+    joints: u64,
+    duration_ns: u64,
+    tracks: List[Track],
+}
+
+pub fn track(
+    joint: u64,
+    take keys: List[Key],
+    interpolation: Interpolation,
+) -> Result[Track, Error] {
+    if list.is_empty(keys) {
+        return Error(NoKeys)
+    }
+    let mut frames = take keys
+    for i in 0u64 .. list.len(frames) {
+        if i > 0 && frames[i].time_ns <= frames[i - 1].time_ns {
+            return Error(BadTime)
+        }
+        let Some(value) = math3d.transform.normalized(frames[i].value) else {
+            return Error(BadTransform)
+        }
+        frames[i].value = value
+    }
+    Ok(Track(joint: joint, keys: take frames, interpolation: interpolation))
+}
+
+/// A zero-duration clip holds a single instant, even when looped.
+pub fn clip(joints: u64, duration_ns: u64, take tracks: List[Track]) -> Result[Clip, Error] {
+    let mut channels = take tracks
+    list.sort_stable(
+        mut channels,
+        fn(a: Track, b: Track) -> Order {
+            order.compare(a.joint, b.joint)
+        },
+    )
+    for i in 0u64 .. list.len(channels) {
+        let c = view channels[i]
+        if c.joint >= joints {
+            return Error(BadJoint)
+        }
+        if i > 0 && channels[i - 1].joint == c.joint {
+            return Error(DuplicateJoint)
+        }
+        if c.keys[list.len(c.keys) - 1].time_ns > duration_ns {
+            return Error(BadTime)
+        }
+    }
+    Ok(Clip(joints: joints, duration_ns: duration_ns, tracks: take channels))
+}
+
+pub fn duration(clip: Clip) -> u64 noalloc {
+    clip.duration_ns
+}
+
+pub fn joint_count(clip: Clip) -> u64 noalloc {
+    clip.joints
+}
+
+/// Hold outside the key span. At an exact key boundary Step selects the new key.
+pub fn sample_track(track: Track, time_ns: u64) -> math3d.Transform noalloc {
+    let mut lo = 0u64
+    let mut hi = list.len(track.keys)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if track.keys[mid].time_ns <= time_ns {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        return track.keys[0].value
+    }
+    let a = track.keys[lo - 1]
+    if lo == list.len(track.keys) || a.time_ns == time_ns || track.interpolation == Step {
+        return a.value
+    }
+    let b = track.keys[lo]
+    let elapsed: f64 = float.from_int(time_ns - a.time_ns)
+    let span: f64 = float.from_int(b.time_ns - a.time_ns)
+    math3d.transform.interpolate(a.value, b.value, float.narrow(elapsed / span))
+}
+
+fn put(mut pose: math3d.skeleton.Pose, joint: u64, t: math3d.Transform) noalloc {
+    result.unwrap(math3d.skeleton.set_joint(mut pose, joint, t.translation, t.rotation, t.scale))
+}
+
+pub fn sample(
+    clip: Clip,
+    time_ns: u64,
+    playback: Playback,
+    rest: math3d.skeleton.Pose,
+    mut output: math3d.skeleton.Pose,
+) -> Result[(), Error] noalloc {
+    if math3d.skeleton.pose_size(rest) != clip.joints
+        || math3d.skeleton.pose_size(output) != clip.joints {
+        return Error(BadPose)
+    }
+    let t = if playback == Loop && clip.duration_ns != 0 {
+        time_ns % clip.duration_ns
+    } else {
+        order.min(time_ns, clip.duration_ns)
+    }
+    let mut index = 0u64
+    for j in 0u64 .. clip.joints {
+        if index < list.len(clip.tracks) && clip.tracks[index].joint == j {
+            put(mut output, j, sample_track(clip.tracks[index], t))
+            index += 1
+        } else {
+            put(mut output, j, result.unwrap(math3d.skeleton.joint(rest, j)))
+        }
+    }
+    Ok(())
+}
+
+fn weights(count: u64, amount: f32, mask: List[f32]) -> Result[(), Error] noalloc {
+    if !list.is_empty(mask) && list.len(mask) != count {
+        return Error(BadWeight)
+    }
+    if !(amount >= 0.0f32 && amount <= 1.0f32) {
+        return Error(BadWeight)
+    }
+    for w in mask {
+        if !(w >= 0.0f32 && w <= 1.0f32) {
+            return Error(BadWeight)
+        }
+    }
+    Ok(())
+}
+
+fn weight(j: u64, amount: f32, mask: List[f32]) -> f32 noalloc {
+    if list.is_empty(mask) {
+        amount
+    } else {
+        amount * mask[j]
+    }
+}
+
+/// Blend into the existing pose. An empty mask gives every joint full influence.
+pub fn crossfade(
+    mut pose: math3d.skeleton.Pose,
+    target: math3d.skeleton.Pose,
+    amount: f32,
+    mask: List[f32],
+) -> Result[(), Error] noalloc {
+    let n = math3d.skeleton.pose_size(pose)
+    if math3d.skeleton.pose_size(target) != n {
+        return Error(BadPose)
+    }
+    weights(n, amount, mask)?
+    for j in 0u64 .. n {
+        let w = weight(j, amount, mask)
+        if w > 0.0f32 {
+            let a = result.unwrap(math3d.skeleton.joint(pose, j))
+            let b = result.unwrap(math3d.skeleton.joint(target, j))
+            put(mut pose, j, math3d.transform.interpolate(a, b, w))
+        }
+    }
+    Ok(())
+}
+
+/// Add translation and scale differences from the reference, then apply the local rotation delta.
+pub fn additive(
+    mut pose: math3d.skeleton.Pose,
+    layer: math3d.skeleton.Pose,
+    reference: math3d.skeleton.Pose,
+    amount: f32,
+    mask: List[f32],
+) -> Result[(), Error] noalloc {
+    let n = math3d.skeleton.pose_size(pose)
+    if math3d.skeleton.pose_size(layer) != n || math3d.skeleton.pose_size(reference) != n {
+        return Error(BadPose)
+    }
+    weights(n, amount, mask)?
+    for j in 0u64 .. n {
+        let w = weight(j, amount, mask)
+        if w > 0.0f32 {
+            let a = result.unwrap(math3d.skeleton.joint(pose, j))
+            let b = result.unwrap(math3d.skeleton.joint(layer, j))
+            let r = result.unwrap(math3d.skeleton.joint(reference, j))
+            let delta = math3d.quat.mul(math3d.quat.conjugate(r.rotation), b.rotation)
+            let turn = math3d.quat.slerp(math3d.quat.identity(), delta, w)
+            put(
+                mut pose,
+                j,
+                math3d.Transform(
+                    translation: math3d.vec3.add(
+                        a.translation,
+                        math3d.vec3.scale(math3d.vec3.sub(b.translation, r.translation), w),
+                    ),
+                    rotation: math3d.quat.normalize(math3d.quat.mul(a.rotation, turn)),
+                    scale: math3d.vec3.add(
+                        a.scale,
+                        math3d.vec3.scale(math3d.vec3.sub(b.scale, r.scale), w),
+                    ),
+                ),
+            )
+        }
+    }
+    Ok(())
+}
+
+pub type Motion {
+    translation: math3d.Vec3,
+    rotation: math3d.Quat,
+}
+
+fn stationary() -> Motion noalloc {
+    Motion(translation: math3d.vec3.zero(), rotation: math3d.quat.identity())
+}
+
+fn between(a: math3d.Transform, b: math3d.Transform) -> Motion noalloc {
+    let inv = math3d.quat.conjugate(a.rotation)
+    Motion(
+        translation: math3d.quat.rotate_vec3(inv, math3d.vec3.sub(b.translation, a.translation)),
+        rotation: math3d.quat.normalize(math3d.quat.mul(inv, b.rotation)),
+    )
+}
+
+fn compose(a: Motion, b: Motion) -> Motion noalloc {
+    Motion(
+        translation: math3d.vec3.add(
+            a.translation,
+            math3d.quat.rotate_vec3(a.rotation, b.translation),
+        ),
+        rotation: math3d.quat.normalize(math3d.quat.mul(a.rotation, b.rotation)),
+    )
+}
+
+/// Rigid displacement in the starting root frame. Looping retains each completed stride.
+pub fn root_motion(
+    clip: Clip,
+    joint: u64,
+    from_ns: u64,
+    to_ns: u64,
+    playback: Playback,
+) -> Result[Motion, Error] noalloc {
+    if joint >= clip.joints {
+        return Error(BadJoint)
+    }
+    if from_ns > to_ns {
+        return Error(BadTime)
+    }
+    let d = clip.duration_ns
+    if d == 0 || from_ns == to_ns || (playback == Clamp && from_ns >= d) {
+        return Ok(stationary())
+    }
+    for channel in clip.tracks {
+        if channel.joint == joint {
+            if playback == Clamp {
+                return Ok(between(
+                    sample_track(channel, from_ns),
+                    sample_track(channel, order.min(to_ns, d)),
+                ))
+            }
+            let a = sample_track(channel, from_ns % d)
+            let b = sample_track(channel, to_ns % d)
+            let laps = to_ns / d - from_ns / d
+            if laps == 0 {
+                return Ok(between(a, b))
+            }
+            let start = sample_track(channel, 0)
+            let end = sample_track(channel, d)
+            let mut motion = between(a, end)
+            let mut stride = between(start, end)
+            let mut n = laps - 1
+            while n > 0 {
+                if n % 2 == 1 {
+                    motion = compose(motion, stride)
+                }
+                n /= 2
+                if n > 0 {
+                    stride = compose(stride, stride)
+                }
+            }
+            if to_ns % d == 0 {
+                return Ok(motion)
+            }
+            return Ok(compose(motion, between(start, b)))
+        }
+    }
+    Ok(stationary())
+}

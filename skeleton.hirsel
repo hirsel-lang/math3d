@@ -268,3 +268,83 @@ pub fn write_affine_rows(
     }
     Ok(())
 }
+
+pub fn pose_size(pose: Pose) -> u64 noalloc {
+    pose.joints
+}
+
+pub fn joint(pose: Pose, index: u64) -> Result[math3d.Transform, Error] noalloc {
+    if index >= pose.joints {
+        return Error(InvalidRange)
+    }
+    let i = index / 4 * 40 + index % 4
+    Ok(math3d.Transform(
+        translation: vec3.new(pose.values[i], pose.values[i + 4], pose.values[i + 8]),
+        rotation: quat.new(
+            pose.values[i + 12],
+            pose.values[i + 16],
+            pose.values[i + 20],
+            pose.values[i + 24],
+        ),
+        scale: vec3.new(pose.values[i + 28], pose.values[i + 32], pose.values[i + 36]),
+    ))
+}
+
+/// Mesh joint order may differ from the skeleton's parent-first order.
+pub opaque type SkinPalette {
+    model_count: u64,
+    indices: List[u32],
+    inverse_bind: List[math3d.Mat4],
+}
+
+pub type SkinError = BadCount | BadJoint | BadMatrix
+
+pub fn skin_palette(
+    skeleton: Skeleton,
+    take indices: List[u32],
+    take inverse_bind: List[math3d.Mat4],
+) -> Result[SkinPalette, SkinError] {
+    if list.len(indices) != list.len(inverse_bind) {
+        return Error(BadCount)
+    }
+    let count = joint_count(skeleton)
+    for index in indices {
+        if int.widen(index) >= count {
+            return Error(BadJoint)
+        }
+    }
+    for m in inverse_bind {
+        if !mat4.is_finite(m)
+            || !float.eq(simd.extract(m.x, 3), 0.0f32)
+            || !float.eq(simd.extract(m.y, 3), 0.0f32)
+            || !float.eq(simd.extract(m.z, 3), 0.0f32)
+            || !float.eq(simd.extract(m.w, 3), 1.0f32) {
+            return Error(BadMatrix)
+        }
+    }
+    Ok(SkinPalette(model_count: count, indices: take indices, inverse_bind: take inverse_bind))
+}
+
+pub fn skin_size(palette: SkinPalette) -> u64 noalloc {
+    list.len(palette.indices)
+}
+
+/// Multiply in mesh order. Pass the resulting slice to write_affine_rows for 48-byte GPU rows.
+pub fn skin_matrices(
+    palette: SkinPalette,
+    models: View[List[math3d.Mat4]],
+    mut output: List[math3d.Mat4],
+    at: u64,
+) -> Result[(), Error] noalloc {
+    if list.len(models) != palette.model_count {
+        return Error(InvalidPose)
+    }
+    let n = skin_size(palette)
+    if at > list.len(output) || list.len(output) - at < n {
+        return Error(InvalidOutput)
+    }
+    for i in 0u64 .. n {
+        output[at + i] = mat4.mul(models[int.widen(palette.indices[i])], palette.inverse_bind[i])
+    }
+    Ok(())
+}

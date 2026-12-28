@@ -117,3 +117,10 @@ pub const NEG_INFINITY: f32 = std.float.NEG_INFINITY_F32
 pub const MAX: f32 = std.float.MAX_F32
 
 pub const MIN: f32 = std.float.MIN_F32
+
+/// Local transform in translation, unit rotation and scale order (T * R * S).
+pub type Transform: codec {
+    translation: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+}

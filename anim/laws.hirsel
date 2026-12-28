@@ -1,0 +1,230 @@
+fn close(a: f32, b: f32) -> bool noalloc {
+    float.abs(a - b) <= 0.00001f32
+}
+
+fn x_axis(x: f32) -> math3d.Vec3 noalloc {
+    math3d.vec3.new(x, 0.0, 0.0)
+}
+
+fn key(t: u64, x: f32, q: math3d.Quat) -> anim.Key {
+    anim.Key(
+        time_ns: t,
+        value: math3d.Transform(translation: x_axis(x), rotation: q, scale: math3d.vec3.one()),
+    )
+}
+
+fn stride(j: u64) -> anim.Track {
+    let q = math3d.quat.identity()
+    result.unwrap(anim.track(j, [key(0, 2.0, q), key(10, 12.0, q)], anim.Linear))
+}
+
+fn read(p: math3d.skeleton.Pose, j: u64) -> math3d.Transform noalloc {
+    result.unwrap(math3d.skeleton.joint(p, j))
+}
+
+@test
+pub fn sparse_tracks_hold_keys_and_restore_rest() {
+    let q = math3d.quat.identity()
+    let neg = math3d.quat.new(0.0, 0.0, 0.0, -2.0)
+    assert(result.is_err(anim.track(0, [], anim.Step)))
+    assert(result.is_err(anim.track(0, [key(1, 0.0, q), key(1, 1.0, q)], anim.Step)))
+    assert(result
+        .is_err(anim.track(0, [key(0, 0.0, math3d.quat.new(0.0, 0.0, 0.0, 0.0))], anim.Step)))
+    assert(result.is_err(anim.clip(2, 10, [stride(1), stride(0), stride(1)])))
+    assert(result.is_err(anim.clip(2, 9, [stride(0)])))
+    assert(result.is_err(anim.clip(2, 10, [stride(2)])))
+    let anti = result.unwrap(anim.track(0, [key(0, 0.0, q), key(10, 4.0, neg)], anim.Linear))
+    assert(close(anim.sample_track(anti, 5).rotation.w, 1.0))
+    assert(close(anim.sample_track(anti, 10).rotation.w, 1.0))
+    let mut positive: Bytes = []
+    let mut negative: Bytes = []
+    math3d.pack.put_quat(mut positive, q)
+    math3d.pack.put_quat(mut negative, anim.sample_track(anti, 10).rotation)
+    assert(positive == negative)
+    let jump = result.unwrap(anim.track(2, [key(2, 3.0, q), key(6, 9.0, q)], anim.Step))
+    assert(close(anim.sample_track(jump, 0).translation.x, 3.0))
+    assert(close(anim.sample_track(jump, 5).translation.x, 3.0))
+    assert(close(anim.sample_track(jump, 6).translation.x, 9.0))
+    let c = result.unwrap(anim.clip(3, 10, [take jump, stride(0)]))
+    let rig = result.unwrap(math3d.skeleton.build([math3d.skeleton.NO_PARENT, 0, 1]))
+    let mut rest = math3d.skeleton.pose(rig)
+    result.unwrap(math3d.skeleton.set_joint(mut rest, 1, x_axis(13.0), q, math3d.vec3.one()))
+    let mut out = math3d.skeleton.pose(rig)
+    result.unwrap(anim.sample(c, 10, anim.Clamp, rest, mut out))
+    assert(close(read(out, 0).translation.x, 12.0))
+    assert(close(read(out, 1).translation.x, 13.0))
+    assert(close(read(out, 2).translation.x, 9.0))
+    result.unwrap(anim.sample(c, 10, anim.Loop, rest, mut out))
+    assert(close(read(out, 0).translation.x, 2.0))
+    assert(close(read(out, 2).translation.x, 3.0))
+    let still = result
+        .unwrap(anim.clip(3, 0, [result.unwrap(anim.track(1, [key(0, 5.0, q)], anim.Linear))]))
+    result.unwrap(anim.sample(still, 33, anim.Loop, rest, mut out))
+    assert(close(read(out, 1).translation.x, 5.0))
+}
+
+@test
+pub fn root_motion_accumulates_turns_across_wraps() {
+    let c = result.unwrap(anim.clip(2, 10, [stride(0)]))
+    assert(close(result.unwrap(anim.root_motion(c, 0, 7, 42, anim.Loop)).translation.x, 35.0))
+    assert(close(result.unwrap(anim.root_motion(c, 0, 7, 42, anim.Clamp)).translation.x, 3.0))
+    assert(close(result.unwrap(anim.root_motion(c, 1, 0, 9, anim.Loop)).translation.x, 0.0))
+    assert(result.is_err(anim.root_motion(c, 0, 7, 3, anim.Loop)))
+    let half = math3d.quat.new(0.0, 0.0, -1.0, 0.0)
+    let turn = result
+        .unwrap(anim.track(
+        0,
+        [key(0, 0.0, math3d.quat.identity()), key(10, 2.0, half)],
+        anim.Linear,
+    ))
+    let walk = result.unwrap(anim.clip(1, 10, [take turn]))
+    let two = result.unwrap(anim.root_motion(walk, 0, 0, 20, anim.Loop))
+    assert(close(two.translation.x, 0.0))
+    assert(close(float.abs(two.rotation.w), 1.0))
+    let arc = result.unwrap(anim.root_motion(walk, 0, 5, 10, anim.Loop))
+    assert(close(arc.translation.x, 0.0) && close(arc.translation.y, -1.0))
+    let many = result.unwrap(anim.root_motion(walk, 0, 0, 10000000000010, anim.Loop))
+    assert(close(many.translation.x, 2.0))
+}
+
+@test
+pub fn damped_step_and_transform_follow_analytic_values() {
+    assert(option.is_none(math3d.spring.step(0.0, 1.0)))
+    assert(option.is_none(math3d.spring.step(1.0, -0.5)))
+    let paused = option.unwrap(math3d.spring.step(2.0, 0.0))
+    let (a, v) = math3d.spring.scalar(paused, 1.0, -3.0, 7.0)
+    assert(close(a, 1.0) && close(v, -3.0))
+    let full = option.unwrap(math3d.spring.step(2.0, 0.5))
+    let (p, velocity) = math3d.spring.vector(full, x_axis(1.0), x_axis(0.0), x_axis(0.0))
+    assert(close(p.x, 0.7357589) && close(velocity.x, -0.7357589))
+    let half = option.unwrap(math3d.spring.step(2.0, 0.25))
+    let (x, dx) = math3d.spring.scalar(half, 1.0, 0.0, 0.0)
+    let (end, speed) = math3d.spring.scalar(half, x, dx, 0.0)
+    assert(close(end, p.x) && close(speed, velocity.x))
+    let parent = math3d.Transform(
+        translation: x_axis(1.0),
+        rotation: math3d.quat.identity(),
+        scale: math3d.vec3.new(2.0, 3.0, 1.0),
+    )
+    let child = key(0, 3.0, math3d.quat.new(0.0, 0.0, 0.70710677, 0.70710677)).value
+    let pos = math3d.mat4.transform_point(math3d.transform.compose(parent, child), x_axis(1.0))
+    assert(close(pos.x, 7.0) && close(pos.y, 3.0))
+    assert(close(math3d.transform.point(parent, x_axis(3.0)).x, 7.0))
+}
+
+fn pose_hash(p: math3d.skeleton.Pose) -> u64 {
+    let mut buf: Bytes = []
+    for i in 0u64 .. math3d.skeleton.pose_size(p) {
+        let t = read(p, i)
+        math3d.pack.put_vec3(mut buf, t.translation)
+        math3d.pack.put_quat(mut buf, t.rotation)
+        math3d.pack.put_vec3(mut buf, t.scale)
+    }
+    hash(buf)
+}
+
+fn hash(buf: Bytes) -> u64 noalloc {
+    let mut h = 14695981039346656037u64
+    for b in buf {
+        h = int.wrapping_mul(h ^ int.widen(b), 1099511628211u64)
+    }
+    h
+}
+
+fn skin(
+    rig: math3d.skeleton.Skeleton,
+    p: math3d.skeleton.Pose,
+    palette: math3d.skeleton.SkinPalette,
+    mut models: List[math3d.Mat4],
+    mut output: List[math3d.Mat4],
+    mut rows: Bytes,
+) noalloc {
+    result
+        .unwrap(math3d.skeleton.local_to_model(
+        rig,
+        p,
+        None,
+        math3d.skeleton.all(rig),
+        mut models,
+        0,
+    ))
+    result.unwrap(math3d.skeleton.skin_matrices(palette, view models, mut output, 0))
+    result.unwrap(math3d.skeleton.write_affine_rows(view output, mut rows, 0))
+}
+
+@test
+pub fn sample_blend_skin_cross_arch_hashes() -> Result[(), String] {
+    let rig = result.unwrap(math3d.skeleton.build([math3d.skeleton.NO_PARENT, 0]))
+    let rest = math3d.skeleton.pose(rig)
+    let mut p = math3d.skeleton.pose(rig)
+    let mut other = math3d.skeleton.pose(rig)
+    let half = math3d.quat.new(0.0, 0.0, 1.0, 0.0)
+    let turn = result
+        .unwrap(anim.track(
+        0,
+        [key(0, 0.0, math3d.quat.identity()), key(10, 4.0, half)],
+        anim.Linear,
+    ))
+    let clip = result.unwrap(anim.clip(2, 10, [take turn, stride(1)]))
+    result.unwrap(anim.sample(clip, 5, anim.Clamp, rest, mut p))
+    assert(close(read(p, 0).translation.x, 2.0) && close(read(p, 1).translation.x, 7.0))
+    let sampled = pose_hash(p)
+    result.unwrap(anim.sample(clip, 10, anim.Clamp, rest, mut other))
+    assert(result.is_err(anim.crossfade(mut p, other, 0.5, [1.0, -0.5])))
+    assert(result.is_err(anim.additive(mut p, other, rest, 0.5, [1.0])))
+    assert(sampled == pose_hash(p))
+    result.unwrap(anim.crossfade(mut p, other, 0.5, [0.0, 0.5]))
+    assert(close(read(p, 1).translation.x, 8.25))
+    result.unwrap(anim.additive(mut p, other, rest, 0.5, [0.0, 0.25]))
+    assert(close(read(p, 0).translation.x, 2.0) && close(read(p, 1).translation.x, 9.75))
+    let blended = pose_hash(p)
+    let mut blended_pose = math3d.skeleton.pose(rig)
+    result
+        .unwrap(math3d.skeleton.set_joint(
+        mut other,
+        0,
+        x_axis(4.0),
+        half,
+        math3d.vec3.new(3.0, 1.0, 1.0),
+    ))
+    result.unwrap(anim.crossfade(mut blended_pose, other, 0.5, []))
+    let midway = read(blended_pose, 0)
+    assert(
+        close(midway.scale.x, 2.0)
+            && close(math3d.quat.rotate_vec3(midway.rotation, x_axis(1.0)).y, 1.0),
+    )
+    result.unwrap(anim.additive(mut blended_pose, other, rest, 0.5, []))
+    let end = read(blended_pose, 0)
+    assert(
+        close(end.scale.x, 3.0)
+            && close(math3d.quat.rotate_vec3(end.rotation, x_axis(1.0)).x, -1.0),
+    )
+    let inverse = math3d.transform.matrix(key(0, -3.0, math3d.quat.identity()).value)
+    let id = math3d.mat4.identity()
+    assert(result.is_err(math3d.skeleton.skin_palette(rig, [0], [])))
+    assert(result.is_err(math3d.skeleton.skin_palette(rig, [2], [id])))
+    assert(result.is_err(math3d.skeleton.skin_palette(rig, [0], [math3d.mat4.zero()])))
+    let palette = result.unwrap(math3d.skeleton.skin_palette(rig, [1, 0], [inverse, id]))
+    let mut models: List[math3d.Mat4] = [id, id]
+    let mut output: List[math3d.Mat4] = [id, id]
+    let mut rows: Bytes = []
+    for _ in 0u64 .. 96 {
+        list.push(mut rows, 0u8)
+    }
+    assert(result.is_err(math3d.skeleton.skin_matrices(palette, view models, mut output, 1)))
+    skin(rig, p, palette, mut models, mut output, mut rows)
+    let child = math3d.mat4.transform_point(output[0], x_axis(0.0))
+    let root = math3d.mat4.transform_point(output[1], x_axis(0.0))
+    assert(close(child.x, 2.0) && close(child.y, 6.75))
+    assert(close(root.x, 2.0) && close(root.y, 0.0))
+    let packed = hash(rows)
+    assert(
+        close(math3d.pack.read_f32(rows, 12), 2.0) && close(math3d.pack.read_f32(rows, 28), 6.75),
+    )
+    if sampled != 12429426712426729912u64
+        || blended != 500535208535457031u64
+        || packed != 16623583352110776634u64 {
+        return Error("sample \(sampled), blend \(blended), skin \(packed)")
+    }
+    Ok(())
+}
