@@ -73,19 +73,34 @@ pub fn put_vertex_pos_color(mut out: Bytes, pos: math3d.Vec3, color: math3d.Vec4
 
 /// Appends a contiguous array of `Vec3` vertices (12 bytes each).
 pub fn put_vec3_list(mut out: Bytes, xs: List[math3d.Vec3]) {
-    list.reserve(mut out, list.len(xs) * 12)
+    // Each write covers one element and the first bytes of the next.
+    let mut at = list.len(out)
+    let end = at + list.len(xs) * 12
+    list.fill(mut out, list.len(xs) * 12 + 4, 0u8)
     for v in xs {
-        put_f32(mut out, v.x)
-        put_f32(mut out, v.y)
-        put_f32(mut out, v.z)
+        let lanes: Inline[f32, 4] = [v.x, v.y, v.z, 0.0f32]
+        let packet: Simd[f32, 4] = simd.from(lanes)
+        let raw: Simd[u8, 16] = simd.cast(simd.to_bits(packet))
+        list.set_lanes(mut out, at, raw)
+        at += 12
     }
+    list.truncate(mut out, end)
 }
 
 /// Appends a contiguous array of column-major `Mat4` values (64 bytes each).
 pub fn put_mat4_list(mut out: Bytes, ms: List[math3d.Mat4]) {
-    list.reserve(mut out, list.len(ms) * 64)
+    let mut at = list.len(out)
+    list.fill(mut out, list.len(ms) * 64, 0u8)
     for m in ms {
-        put_mat4(mut out, m)
+        let x: Simd[u8, 16] = simd.cast(simd.to_bits(m.x))
+        list.set_lanes(mut out, at, x)
+        let y: Simd[u8, 16] = simd.cast(simd.to_bits(m.y))
+        list.set_lanes(mut out, at + 16, y)
+        let z: Simd[u8, 16] = simd.cast(simd.to_bits(m.z))
+        list.set_lanes(mut out, at + 32, z)
+        let w: Simd[u8, 16] = simd.cast(simd.to_bits(m.w))
+        list.set_lanes(mut out, at + 48, w)
+        at += 64
     }
 }
 

@@ -14,7 +14,7 @@ pub type SpatialGrid {
     cell_size: f32,
     inv_cell_size: f32,
     entries: Map[u32, math3d.Aabb],
-    cells: Map[CellKey, List[u32]]
+    cells: Map[u64, List[u32]]
 }
 
 const MAX_CELL_COORD: i32 = 1000000
@@ -25,6 +25,16 @@ const MIN_CELL_COORD: i32 = -1000000
 const MAX_CELLS_PER_BOX: u64 = 4096
 
 const LARGE_BOXES: CellKey = CellKey(x: 1000001, y: 1000001, z: 1000001)
+
+/// Coordinates stay within 2^20 of zero, so a cell packs into three fields of 21 bits. The cells
+/// of one column follow each other.
+fn pack(x: i32, y: i32, z: i32) -> u64 noalloc {
+    let bias: i64 = 1 << 20
+    let px: u64 = int.narrow(int.widen(x) + bias)
+    let py: u64 = int.narrow(int.widen(y) + bias)
+    let pz: u64 = int.narrow(int.widen(z) + bias)
+    px << 42 | py << 21 | pz
+}
 
 /// Creates an empty 3D spatial hash grid with uniform cubic cells of side `cell_size`.
 /// Returns `Error` when `cell_size` is not finite and strictly positive.
@@ -122,7 +132,7 @@ fn remove_from_cells(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
         while cy <= hi.y {
             let mut cz = lo.z
             while cz <= hi.z {
-                let key = CellKey(x: cx, y: cy, z: cz)
+                let key = pack(cx, cy, cz)
                 let became_empty = match map.update(
                     mut grid.cells,
                     key,
@@ -176,7 +186,7 @@ pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
         while cy <= hi.y {
             let mut cz = lo.z
             while cz <= hi.z {
-                let key = CellKey(x: cx, y: cy, z: cz)
+                let key = pack(cx, cy, cz)
                 let updated = map.update(
                     mut grid.cells,
                     key,
@@ -222,7 +232,7 @@ pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
         list.sort_ordered(mut candidates)
         return candidates
     }
-    if let Some(bucket) = map.get(grid.cells, LARGE_BOXES) {
+    if let Some(bucket) = map.get(grid.cells, pack(LARGE_BOXES.x, LARGE_BOXES.y, LARGE_BOXES.z)) {
         list.append(mut candidates, bucket)
     }
     let mut cx = lo.x
@@ -231,14 +241,9 @@ pub fn query_aabb(grid: SpatialGrid, box: math3d.Aabb) -> List[u32] {
         while cy <= hi.y {
             let mut cz = lo.z
             while cz <= hi.z {
-                let key = CellKey(x: cx, y: cy, z: cz)
+                let key = pack(cx, cy, cz)
                 if let Some(bucket) = map.get(grid.cells, key) {
-                    let bn = list.len(bucket)
-                    let mut i: u64 = 0
-                    while i < bn {
-                        list.push(mut candidates, bucket[i])
-                        i += 1
-                    }
+                    list.append(mut candidates, bucket)
                 }
                 cz += 1
             }

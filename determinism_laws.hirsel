@@ -130,7 +130,6 @@ fn run_determinism_scenario() -> String {
         let _ = grid.remove(mut sg, id)
     }
     let tree = bvh.build(items)
-    hash_u32(mut h, int.narrow(bvh.node_count(tree)))
     for r in 0u64 .. 64 {
         let orig = det_rand_vec3(mut rng, -40.0f32, 40.0f32)
         let mut dir = det_rand_vec3(mut rng, -1.0f32, 1.0f32)
@@ -192,7 +191,7 @@ fn run_determinism_scenario() -> String {
 }
 
 const EXPECTED_SCENARIO_SHA256: String =
-    "dffadfda31f18fd49a5dfb24fb976d94fb90c4443970acfc3f0a13cec0e5265a"
+    "27ebcda764498e9251d2461be4852af265f5de99a0ed71705f7f13208e8e069e"
 
 /// bug: Target-specific float rounding, FMA contraction drift, SIMD lane mismatch, or non-deterministic spatial ordering.
 /// oracle: Pinned SHA-256 digest of all IEEE 754 f32 bit patterns and query IDs across x86_64/aarch64.

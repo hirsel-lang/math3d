@@ -266,6 +266,21 @@ pub fn pack_writes_little_endian_column_major_gpu_bytes() -> Result[(), String] 
     if !mat4.bits_eq(pack.read_mat4(mb, 0), m) {
         return Error("put_mat4 / read_mat4 round-trip mismatch")
     }
+    let mut want_mats: Bytes = [7]
+    list.append(mut want_mats, mb)
+    list.append(mut want_mats, mb)
+    let mut want_vecs: Bytes = [7]
+    list.append(mut want_vecs, list.slice(mb, 0, 24))
+    let mut mats: Bytes = [7]
+    pack.put_mat4_list(mut mats, [m, m])
+    let mut vecs: Bytes = [7]
+    pack.put_vec3_list(
+        mut vecs,
+        [vec3.new(1.0f32, 2.0f32, 3.0f32), vec3.new(4.0f32, 5.0f32, 6.0f32)],
+    )
+    if mats != want_mats || vecs != want_vecs {
+        return Error("a list was not packed as its elements in order")
+    }
     let codec: std.codec.Codec[math3d.Mat4] = std.codec.of()
     let mut encoded: Bytes = list.with_capacity(64)
     result.unwrap(std.codec.encode(codec, mut encoded, m))

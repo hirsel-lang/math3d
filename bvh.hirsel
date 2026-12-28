@@ -1,612 +1,681 @@
-//! Static Bounding Volume Hierarchy built with binned Surface Area Heuristic (SAH).
+//! Static bounding volume hierarchy built with a binned surface area heuristic (SAH).
 
-/// Static Bounding Volume Hierarchy built by binned Surface Area Heuristic (SAH).
+type F4 = Simd[f32, 4]
+
+/// Four boxes, one per lane. A leaf holds items and `refs` are their ids. Any other block
+/// holds the bounds of further blocks and `refs` are their indices. `live` has a bit for each
+/// lane in use.
+pub type BvhBlock: codec {
+    min_x: Simd[f32, 4],
+    min_y: Simd[f32, 4],
+    min_z: Simd[f32, 4],
+    max_x: Simd[f32, 4],
+    max_y: Simd[f32, 4],
+    max_z: Simd[f32, 4],
+    refs: Inline[u32, 4],
+    live: u32,
+    leaf: bool
+}
+
+/// Static bounding volume hierarchy with four boxes to a node.
 ///
-/// Node tests use local `Simd[f32, 4]` packets. All queries return results in a
+/// Queries test the four boxes of a block together. All queries return results in a
 /// fixed deterministic order (ascending `id` for box queries, `(t, id)` for ray queries).
-pub type BvhNode: codec {
-    bounds: math3d.Aabb,
-    left_or_first: u32,
-    count: u32
-}
-
+/// `loose` holds the items with a minimum above its maximum, which every query tests one by
+/// one. An item with a NaN bound counts in `len`, but no query returns it.
 pub type Bvh: codec {
-    nodes: List[BvhNode],
-    items: List[math3d.BvhItem]
+    count: u64,
+    bounds: Option[math3d.Aabb],
+    blocks: List[BvhBlock],
+    loose: List[math3d.BvhItem]
 }
 
-const LEAF_MAX: u64 = 4
+const LANES: u64 = 4
 
 const SAH_BINS: u64 = 12
 
-fn empty_aabb() -> math3d.Aabb noalloc {
-    math3d.Aabb(min: vec3.splat(math3d.INFINITY), max: vec3.splat(math3d.NEG_INFINITY))
+/// Centroids stay within this, so that their differences are finite.
+const FAR: f32 = 1.0e38
+
+type Prim {
+    lo: F4,
+    hi: F4,
+    mid: F4,
+    id: u32
 }
 
-fn axis_value(v: math3d.Vec3, axis: u64) -> f32 noalloc {
-    if axis == 0 {
-        v.x
-    } else if axis == 1 {
-        v.y
-    } else {
-        v.z
-    }
-}
-
-fn range_bounds(items: List[math3d.BvhItem], start: u64, count: u64) -> math3d.Aabb {
-    let mut b = items[start].bounds
-    let mut i: u64 = 1
-    while i < count {
-        b = query.aabb_union(b, items[start + i].bounds)
-        i += 1
-    }
-    b
-}
-
-fn centroid_bounds(items: List[math3d.BvhItem], start: u64, count: u64) -> math3d.Aabb {
-    let c0 = query.aabb_center(items[start].bounds)
-    let mut b = math3d.Aabb(min: c0, max: c0)
-    let mut i: u64 = 1
-    while i < count {
-        b = query.aabb_expand_point(b, query.aabb_center(items[start + i].bounds))
-        i += 1
-    }
-    b
-}
-
-fn bin_index(coord: f32, lo: f32, scale: f32) -> u64 noalloc {
-    let scaled = (coord - lo) * scale
-    let floored = float.floor(scaled)
-    let converted: Result[i64, FloatError] = float.to_int(floored)
-    match converted {
-        Ok(n) => {
-            if n <= 0 {
-                0u64
-            } else if n >= 11 {
-                11u64
-            } else {
-                int.narrow(n)
-            }
-        },
-        Error(_) => 0u64,
-    }
-}
-
-fn partition_by_bin(
-    mut items: List[math3d.BvhItem],
-    start: u64,
+/// The items `at..at + count` and their bounds.
+type Range {
+    at: u64,
     count: u64,
-    axis: u64,
-    lo: f32,
-    scale: f32,
-    split_bin: u64,
-) -> u64 {
-    let mut left: List[math3d.BvhItem] = list.with_capacity(count)
-    let mut right: List[math3d.BvhItem] = list.with_capacity(count)
-    let mut i: u64 = 0
-    while i < count {
-        let item = items[start + i]
-        let c = axis_value(query.aabb_center(item.bounds), axis)
-        if bin_index(c, lo, scale) <= split_bin {
-            list.push(mut left, item)
-        } else {
-            list.push(mut right, item)
-        }
-        i += 1
-    }
-    let left_len = list.len(left)
-    let mut w: u64 = 0
-    while w < left_len {
-        let _ = list.set(mut items, start + w, left[w])
-        w += 1
-    }
-    let right_len = list.len(right)
-    let mut r: u64 = 0
-    while r < right_len {
-        let _ = list.set(mut items, start + left_len + r, right[r])
-        r += 1
-    }
-    left_len
+    lo: F4,
+    hi: F4
 }
 
-fn partition_median(mut items: List[math3d.BvhItem], start: u64, count: u64, axis: u64) -> u64 {
-    let mut sub: List[math3d.BvhItem] = list.with_capacity(count)
-    let mut i: u64 = 0
-    while i < count {
-        list.push(mut sub, items[start + i])
-        i += 1
+fn lesser(a: F4, b: F4) -> F4 noalloc {
+    simd.select(simd.lt(a, b), a, b)
+}
+
+fn greater(a: F4, b: F4) -> F4 noalloc {
+    simd.select(simd.gt(a, b), a, b)
+}
+
+fn corner(v: math3d.Vec3) -> F4 noalloc {
+    let lanes: Inline[f32, 4] = [v.x, v.y, v.z, 0.0f32]
+    simd.from(lanes)
+}
+
+fn half_area(lo: F4, hi: F4) -> f32 noalloc {
+    let d = simd.sub(hi, lo)
+    simd.dot(d, simd.shuffle(d, d, [1, 2, 0, 3]))
+}
+
+fn lane(v: F4, axis: u64) -> f32 noalloc {
+    if axis == 0 {
+        simd.extract(v, 0)
+    } else if axis == 1 {
+        simd.extract(v, 1)
+    } else {
+        simd.extract(v, 2)
+    }
+}
+
+fn range_of(prims: List[Prim], at: u64, count: u64) -> Range noalloc {
+    let mut lo = prims[at].lo
+    let mut hi = prims[at].hi
+    for i in at + 1 .. at + count {
+        lo = lesser(prims[i].lo, lo)
+        hi = greater(prims[i].hi, hi)
+    }
+    Range(at, count, lo, hi)
+}
+
+const TWO_23: f32 = 8388608.0
+
+/// The bin of a centroid on each axis, plus 2^23: adding that rounds to a whole number and
+/// leaves it in the low bits.
+fn bins_of(mid: F4, from: F4, scale: F4) -> F4 noalloc {
+    simd.add(simd.mul(simd.sub(mid, from), scale), simd.splat(TWO_23))
+}
+
+fn split_median(mut prims: List[Prim], r: Range, size: F4) -> (Range, Range) {
+    let mut axis: u64 = 0
+    if float.gt(lane(size, 1), lane(size, 0)) {
+        axis = 1
+    }
+    if float.gt(lane(size, 2), lane(size, axis)) {
+        axis = 2
+    }
+    let mut sub: List[Prim] = list.with_capacity(r.count)
+    for i in r.at .. r.at + r.count {
+        list.push(mut sub, prims[i])
     }
     std.list.sort(
         mut sub,
-        fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
-            let ca = axis_value(query.aabb_center(a.bounds), axis)
-            let cb = axis_value(query.aabb_center(b.bounds), axis)
-            match float.total_order(ca, cb) {
-                Equal => if a.id < b.id {
-                    Less
-                } else if a.id > b.id {
-                    Greater
-                } else {
-                    Equal
-                },
+        fn(a: Prim, b: Prim) -> Order {
+            match float.total_order(lane(a.mid, axis), lane(b.mid, axis)) {
+                Equal => order.compare(a.id, b.id),
                 Less => Less,
                 Greater => Greater,
             }
         },
     )
-    let mut w: u64 = 0
-    while w < count {
-        let _ = list.set(mut items, start + w, sub[w])
-        w += 1
+    for i in 0u64 .. r.count {
+        prims[r.at + i] = sub[i]
     }
-    count / 2
+    let half = r.count / 2
+    (range_of(prims, r.at, half), range_of(prims, r.at + half, r.count - half))
 }
 
-fn split_node(mut nodes: List[BvhNode], mut items: List[math3d.BvhItem], node_idx: u64) {
-    let mut work: List[u64] = list.new()
-    list.push(mut work, node_idx)
-    while list.len(work) > 0 {
-        let idx = match list.pop(mut work) {
-            Some(v) => v,
-            None => break,
+/// Reorders the items of `r` into two ranges.
+fn split(mut prims: List[Prim], r: Range) -> (Range, Range) {
+    let end = r.at + r.count
+    let mut from = prims[r.at].mid
+    let mut to = from
+    for i in r.at + 1 .. end {
+        let mid = prims[i].mid
+        from = lesser(mid, from)
+        to = greater(mid, to)
+    }
+    let zero: F4 = simd.splat(0.0f32)
+    let size = simd.sub(to, from)
+    let last = order.min(r.count, SAH_BINS) - 1
+    let steps: F4 = simd.splat(float.from_int(last))
+    let scale = simd.select(simd.gt(size, zero), simd.div(steps, size), zero)
+    let inf: F4 = simd.splat(math3d.INFINITY)
+    let neg_inf: F4 = simd.splat(math3d.NEG_INFINITY)
+    let mut lows: Inline[F4, 48] = [inf; 48]
+    let mut highs: Inline[F4, 48] = [neg_inf; 48]
+    let mut counts: Inline[u32, 48] = [0; 48]
+    for i in r.at .. end {
+        let p = view prims[i]
+        let bins = simd.to_bits(bins_of(p.mid, from, scale)) & simd.splat(15u32)
+        let x: u64 = int.widen(simd.extract(bins, 0))
+        let y: u64 = 16 + int.widen(simd.extract(bins, 1))
+        let z: u64 = 32 + int.widen(simd.extract(bins, 2))
+        lows[x] = lesser(p.lo, lows[x])
+        highs[x] = greater(p.hi, highs[x])
+        counts[x] += 1
+        lows[y] = lesser(p.lo, lows[y])
+        highs[y] = greater(p.hi, highs[y])
+        counts[y] += 1
+        lows[z] = lesser(p.lo, lows[z])
+        highs[z] = greater(p.hi, highs[z])
+        counts[z] += 1
+    }
+    let all: f32 = float.from_int(r.count)
+    let mut best_cost = half_area(r.lo, r.hi) * all
+    let mut best: Option[(u64, u64)] = None
+    for axis in 0u64 .. 3 {
+        let base = axis * 16
+        let mut right: Inline[f32, 16] = [0.0f32; 16]
+        let mut lo = inf
+        let mut hi = neg_inf
+        let mut n: u32 = 0
+        for back in 0u64 .. last {
+            let b = last - back
+            lo = lesser(lows[base + b], lo)
+            hi = greater(highs[base + b], hi)
+            n += counts[base + b]
+            right[b] = half_area(lo, hi) * float.from_int(n)
         }
-        let node = nodes[idx]
-        let start: u64 = int.widen(node.left_or_first)
-        let count: u64 = int.widen(node.count)
-        if count <= LEAF_MAX {
+        lo = inf
+        hi = neg_inf
+        n = 0
+        for b in 0u64 .. last {
+            lo = lesser(lows[base + b], lo)
+            hi = greater(highs[base + b], hi)
+            n += counts[base + b]
+            // An empty side has an infinite area and no items, so its cost is NaN.
+            let cost = half_area(lo, hi) * float.from_int(n) + right[b + 1]
+            if float.lt(cost, best_cost) {
+                best_cost = cost
+                best = Some((axis, b))
+            }
+        }
+    }
+    let Some((axis, bin)) = best else {
+        return split_median(mut prims, r, size)
+    }
+    let mut most: Inline[f32, 4] = [math3d.INFINITY; 4]
+    most[axis] = TWO_23 + float.from_int(bin)
+    let most_bins: F4 = simd.from(most)
+    let mut left = r.at
+    let mut right = end
+    while left < right {
+        let p = prims[left]
+        if simd.any(simd.gt(bins_of(p.mid, from, scale), most_bins)) {
+            right -= 1
+            prims[left] = prims[right]
+            prims[right] = p
+        } else {
+            left += 1
+        }
+    }
+    if left == r.at || left == end {
+        return split_median(mut prims, r, size)
+    }
+    (range_of(prims, r.at, left - r.at), range_of(prims, left, end - left))
+}
+
+fn block_of(
+    lows: Inline[F4, 4],
+    highs: Inline[F4, 4],
+    refs: Inline[u32, 4],
+    used: u64,
+    leaf: bool,
+) -> BvhBlock noalloc {
+    let a = simd.shuffle(lows[0], lows[1], [0, 4, 1, 5])
+    let b = simd.shuffle(lows[2], lows[3], [0, 4, 1, 5])
+    let c = simd.shuffle(lows[0], lows[1], [2, 6, 3, 7])
+    let d = simd.shuffle(lows[2], lows[3], [2, 6, 3, 7])
+    let e = simd.shuffle(highs[0], highs[1], [0, 4, 1, 5])
+    let f = simd.shuffle(highs[2], highs[3], [0, 4, 1, 5])
+    let g = simd.shuffle(highs[0], highs[1], [2, 6, 3, 7])
+    let h = simd.shuffle(highs[2], highs[3], [2, 6, 3, 7])
+    BvhBlock(
+        min_x: simd.shuffle(a, b, [0, 1, 4, 5]),
+        min_y: simd.shuffle(a, b, [2, 3, 6, 7]),
+        min_z: simd.shuffle(c, d, [0, 1, 4, 5]),
+        max_x: simd.shuffle(e, f, [0, 1, 4, 5]),
+        max_y: simd.shuffle(e, f, [2, 3, 6, 7]),
+        max_z: simd.shuffle(g, h, [0, 1, 4, 5]),
+        refs,
+        live: int.narrow((1u64 << used) - 1),
+        leaf,
+    )
+}
+
+fn grow(mut prims: List[Prim], root: Range) -> List[BvhBlock] {
+    let none: Inline[F4, 4] = [simd.splat(0.0f32); 4]
+    let mut blocks: List[BvhBlock] = list.with_capacity(root.count / 2 + 1)
+    list.push(mut blocks, block_of(none, none, [0; 4], 0, true))
+    let mut work: List[(u64, Range)] = list.new()
+    list.push(mut work, (0, root))
+    while let Some((block, r)) = list.pop(mut work) {
+        let mut lows = none
+        let mut highs = none
+        let mut refs: Inline[u32, 4] = [0; 4]
+        if r.count <= LANES {
+            for i in 0u64 .. r.count {
+                let p = prims[r.at + i]
+                lows[i] = p.lo
+                highs[i] = p.hi
+                refs[i] = p.id
+            }
+            blocks[block] = block_of(lows, highs, refs, r.count, true)
             continue
         }
-        let cbounds = centroid_bounds(items, start, count)
-        let csize = query.aabb_size(cbounds)
-        let mut best_axis: u64 = 0
-        let mut best_bin: u64 = 0
-        let mut best_cost = math3d.INFINITY
-        let mut found_split = false
-        for axis in 0u64 .. 3 {
-            let extent = axis_value(csize, axis)
-            if !float.gt(extent, 0.0f32) {
-                continue
-            }
-            let lo = axis_value(cbounds.min, axis)
-            let scale = 12.0f32 / extent
-            let mut bin_counts: Inline[u32, 12] = [0u32; 12]
-            let mut bin_boxes: Inline[math3d.Aabb, 12] = [empty_aabb(); 12]
-            let mut i: u64 = 0
-            while i < count {
-                let item = items[start + i]
-                let c = axis_value(query.aabb_center(item.bounds), axis)
-                let bi = bin_index(c, lo, scale)
-                if bin_counts[bi] == 0 {
-                    bin_boxes[bi] = item.bounds
-                } else {
-                    bin_boxes[bi] = query.aabb_union(bin_boxes[bi], item.bounds)
-                }
-                bin_counts[bi] = bin_counts[bi] + 1
-                i += 1
-            }
-            let mut left_area: Inline[f32, 11] = [0.0f32; 11]
-            let mut left_count: Inline[u32, 11] = [0u32; 11]
-            let mut acc_box = empty_aabb()
-            let mut acc_n: u32 = 0
-            for b in 0u64 .. 11 {
-                if bin_counts[b] > 0 {
-                    acc_box = if acc_n == 0 {
-                        bin_boxes[b]
-                    } else {
-                        query.aabb_union(acc_box, bin_boxes[b])
-                    }
-                    acc_n += bin_counts[b]
-                }
-                left_count[b] = acc_n
-                left_area[b] = if acc_n == 0 {
-                    0.0f32
-                } else {
-                    query.aabb_surface_area(acc_box)
+        let mut parts: Inline[Range, 4] = [r; 4]
+        let mut used: u64 = 1
+        while used < LANES {
+            let mut widest: Option[u64] = None
+            let mut area = math3d.NEG_INFINITY
+            for i in 0u64 .. used {
+                let own = half_area(parts[i].lo, parts[i].hi)
+                if parts[i].count > LANES && !float.le(own, area) {
+                    widest = Some(i)
+                    area = own
                 }
             }
-            let mut right_box = empty_aabb()
-            let mut right_n: u32 = 0
-            let mut rb: u64 = 11
-            while rb > 0 {
-                let split = rb - 1
-                if bin_counts[rb] > 0 {
-                    right_box = if right_n == 0 {
-                        bin_boxes[rb]
-                    } else {
-                        query.aabb_union(right_box, bin_boxes[rb])
-                    }
-                    right_n += bin_counts[rb]
-                }
-                let ln = left_count[split]
-                if ln > 0 && right_n > 0 {
-                    let ln_f: f32 = float.from_int(ln)
-                    let rn_f: f32 = float.from_int(right_n)
-                    let ra = query.aabb_surface_area(right_box)
-                    let cost = float.mul_add(left_area[split], ln_f, ra * rn_f)
-                    if float.lt(cost, best_cost) {
-                        best_cost = cost
-                        best_axis = axis
-                        best_bin = split
-                        found_split = true
-                    }
-                }
-                rb -= 1
+            let Some(i) = widest else {
+                break
             }
+            let (a, b) = split(mut prims, parts[i])
+            parts[i] = a
+            parts[used] = b
+            used += 1
         }
-        let parent_area = query.aabb_surface_area(node.bounds)
-        let count_f: f32 = float.from_int(count)
-        let leaf_cost = parent_area * count_f
-        let mut left_len: u64 = 0
-        if found_split && float.lt(best_cost, leaf_cost) {
-            let lo = axis_value(cbounds.min, best_axis)
-            let scale = 12.0f32 / axis_value(csize, best_axis)
-            left_len = partition_by_bin(mut items, start, count, best_axis, lo, scale, best_bin)
+        for i in 0u64 .. used {
+            let child = list.len(blocks)
+            lows[i] = parts[i].lo
+            highs[i] = parts[i].hi
+            refs[i] = int.narrow(child)
+            list.push(mut blocks, block_of(none, none, [0; 4], 0, true))
+            list.push(mut work, (child, parts[i]))
         }
-        if left_len == 0 || left_len == count {
-            // Fall back to deterministic median split on longest centroid axis.
-            let mut fallback_axis: u64 = 0
-            if float.gt(csize.y, csize.x) {
-                fallback_axis = 1
-            }
-            if float.gt(csize.z, axis_value(csize, fallback_axis)) {
-                fallback_axis = 2
-            }
-            left_len = partition_median(mut items, start, count, fallback_axis)
-        }
-        let right_len = count - left_len
-        let left_child_idx = list.len(nodes)
-        let left_node = BvhNode(
-            bounds: range_bounds(items, start, left_len),
-            left_or_first: int.narrow(start),
-            count: int.narrow(left_len),
-        )
-        let right_node = BvhNode(
-            bounds: range_bounds(items, start + left_len, right_len),
-            left_or_first: int.narrow(start + left_len),
-            count: int.narrow(right_len),
-        )
-        list.push(mut nodes, left_node)
-        list.push(mut nodes, right_node)
-        let _ = list.set(
-            mut nodes,
-            idx,
-            BvhNode(bounds: node.bounds, left_or_first: int.narrow(left_child_idx), count: 0),
-        )
-        list.push(mut work, left_child_idx + 1)
-        list.push(mut work, left_child_idx)
+        blocks[block] = block_of(lows, highs, refs, used, false)
     }
+    take blocks
 }
 
 /// Builds a static SAH BVH from `items`.
 ///
-/// The input order is canonicalized by ascending `id` before SAH partitioning so
+/// The input order is canonicalized by ascending `id` before partitioning so
 /// two builds with the same items always produce identical trees.
 pub fn build(items: List[math3d.BvhItem]) -> Bvh {
-    let n = list.len(items)
-    if n == 0 {
-        return Bvh(nodes: list.new(), items: list.new())
+    let mut sorted = true
+    for i in 1u64 .. list.len(items) {
+        sorted = sorted && items[i - 1].id <= items[i].id
     }
-    let mut owned: List[math3d.BvhItem] = list.with_capacity(n)
+    if !sorted {
+        let mut owned = clone(items)
+        std.list.sort(
+            mut owned,
+            fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
+                order.compare(a.id, b.id)
+            },
+        )
+        return build_sorted(owned)
+    }
+    build_sorted(items)
+}
+
+fn build_sorted(items: List[math3d.BvhItem]) -> Bvh {
+    let half: F4 = simd.splat(0.5f32)
+    let far: F4 = simd.splat(FAR)
+    let near: F4 = simd.splat(-FAR)
+    let mut prims: List[Prim] = list.with_capacity(list.len(items))
+    let mut loose: List[math3d.BvhItem] = list.new()
     for item in items {
-        list.push(mut owned, item)
+        let lo = corner(item.bounds.min)
+        let hi = corner(item.bounds.max)
+        if simd.any(simd.is_nan(lo) | simd.is_nan(hi)) {
+            continue
+        }
+        if simd.any(simd.gt(lo, hi)) {
+            list.push(mut loose, item)
+            continue
+        }
+        let mid = simd.add(simd.mul(lo, half), simd.mul(hi, half))
+        // A minimum of 0.0 with a maximum of -0.0 is in order too, once exchanged.
+        list.push(
+            mut prims,
+            Prim(
+                lo: simd.min(lo, hi),
+                hi: simd.max(lo, hi),
+                mid: greater(near, lesser(far, mid)),
+                id: item.id,
+            ),
+        )
     }
-    std.list.sort(
-        mut owned,
-        fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
-            if a.id < b.id {
-                Less
-            } else if a.id > b.id {
-                Greater
-            } else {
-                Equal
-            }
-        },
-    )
-    let mut nodes: List[BvhNode] = list.with_capacity(2 * n)
-    let root = BvhNode(bounds: range_bounds(owned, 0, n), left_or_first: 0, count: int.narrow(n))
-    list.push(mut nodes, root)
-    split_node(mut nodes, mut owned, 0)
-    Bvh(nodes: nodes, items: owned)
+    let n = list.len(prims)
+    let mut bounds: Option[math3d.Aabb] = None
+    let mut blocks: List[BvhBlock] = list.new()
+    if n > 0 {
+        let root = range_of(prims, 0, n)
+        bounds = Some(math3d.Aabb(
+            min: math3d.Vec3(x: lane(root.lo, 0), y: lane(root.lo, 1), z: lane(root.lo, 2)),
+            max: math3d.Vec3(x: lane(root.hi, 0), y: lane(root.hi, 1), z: lane(root.hi, 2)),
+        ))
+        blocks = grow(mut prims, root)
+    }
+    Bvh(count: list.len(items), bounds, blocks: take blocks, loose: take loose)
 }
 
 pub fn len(bvh: Bvh) -> u64 noalloc {
-    list.len(bvh.items)
+    bvh.count
 }
 
+/// The number of four-box nodes.
 pub fn node_count(bvh: Bvh) -> u64 noalloc {
-    list.len(bvh.nodes)
+    list.len(bvh.blocks)
 }
 
+/// The bounds of the items the tree holds.
 pub fn root_bounds(bvh: Bvh) -> Option[math3d.Aabb] noalloc {
-    if list.len(bvh.nodes) == 0 {
-        None
+    bvh.bounds
+}
+
+type Slabs {
+    x: F4,
+    y: F4,
+    z: F4,
+    dx: F4,
+    dy: F4,
+    dz: F4,
+    left: bool,
+    down: bool,
+    back: bool,
+    /// Some axis may have no direction.
+    flat: bool
+}
+
+fn slabs(ray: math3d.Ray) -> Slabs noalloc {
+    // Adding zero turns -0.0 into 0.0: dividing by it puts a plane at an infinity, or at NaN
+    // when the origin is on the plane.
+    let dx = ray.dir.x + 0.0f32
+    let dy = ray.dir.y + 0.0f32
+    let dz = ray.dir.z + 0.0f32
+    Slabs(
+        x: simd.splat(ray.origin.x),
+        y: simd.splat(ray.origin.y),
+        z: simd.splat(ray.origin.z),
+        dx: simd.splat(dx),
+        dy: simd.splat(dy),
+        dz: simd.splat(dz),
+        left: float.lt(dx, 0.0f32),
+        down: float.lt(dy, 0.0f32),
+        back: float.lt(dz, 0.0f32),
+        flat: float.eq(dx * dy * dz, 0.0f32),
+    )
+}
+
+/// `t` and `id` as one number in `(total_order(t), id)` order.
+fn hit_key(t: f32, id: u32) -> u64 noalloc {
+    let bits = float.to_bits32(t)
+    let rank = if bits >> 31 == 0 {
+        bits | 0x80000000
     } else {
-        Some(bvh.nodes[0].bounds)
+        ~bits
+    }
+    (int.widen(rank) : u64) << 32 | int.widen(id)
+}
+
+fn key_hit(key: u64) -> math3d.RayHit noalloc {
+    let rank: u32 = int.truncate(key >> 32)
+    let bits = if rank >> 31 == 0 {
+        ~rank
+    } else {
+        rank & 0x7fffffff
+    }
+    math3d.RayHit(t: float.from_bits32(bits), id: int.truncate(key))
+}
+
+/// Tests every item by itself, for a ray with an infinite component.
+fn scan_ray(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32, mut keys: List[u64]) {
+    for b in bvh.blocks {
+        if !b.leaf {
+            continue
+        }
+        for i in 0u64 .. int.widen(int.count_ones(b.live)) {
+            let box = math3d.Aabb(
+                min: math3d.Vec3(x: at(b.min_x, i), y: at(b.min_y, i), z: at(b.min_z, i)),
+                max: math3d.Vec3(x: at(b.max_x, i), y: at(b.max_y, i), z: at(b.max_z, i)),
+            )
+            if let Some(hit) = query.ray_aabb(ray, box, t_min, t_max) {
+                list.push(mut keys, hit_key(hit.t_min, b.refs[i]))
+            }
+        }
     }
 }
 
-fn node_ray_slab_simd(
-    box: math3d.Aabb,
-    v_orig: Simd[f32, 4],
-    is_zero: Simd[u32, 4],
-    safe_dir: Simd[f32, 4],
-    t_min: f32,
-    t_max: f32,
-) -> Option[f32] noalloc {
-    let min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, t_min]
-    let max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, t_max]
-    let v_min: Simd[f32, 4] = simd.from(min_arr)
-    let v_max: Simd[f32, 4] = simd.from(max_arr)
-    let t0 = simd.div(simd.sub(v_min, v_orig), safe_dir)
-    let t1 = simd.div(simd.sub(v_max, v_orig), safe_dir)
-    let slab_lo = simd.min(t0, t1)
-    let slab_hi = simd.max(t0, t1)
-    let inside_zero = simd.ge(v_orig, v_min) & simd.le(v_orig, v_max)
-    let pos_inf: Simd[f32, 4] = simd.splat(math3d.INFINITY)
-    let neg_inf: Simd[f32, 4] = simd.splat(math3d.NEG_INFINITY)
-    let zero_lo = simd.select(inside_zero, neg_inf, pos_inf)
-    let zero_hi = simd.select(inside_zero, pos_inf, neg_inf)
-    let final_lo = simd.select(is_zero, zero_lo, slab_lo)
-    let final_hi = simd.select(is_zero, zero_hi, slab_hi)
-    let enter = simd.reduce_max(final_lo)
-    let exit = simd.reduce_min(final_hi)
-    if float.le(enter, exit) {
-        Some(enter)
+fn at(v: F4, i: u64) -> f32 noalloc {
+    if i == 3 {
+        simd.extract(v, 3)
     } else {
-        None
+        lane(v, i)
     }
 }
 
-fn node_box_overlaps_simd(
-    box: math3d.Aabb,
-    q_min: Simd[f32, 4],
-    q_max: Simd[f32, 4],
-) -> bool noalloc {
-    let b_min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, 0.0f32]
-    let b_max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, 0.0f32]
-    let b_min: Simd[f32, 4] = simd.from(b_min_arr)
-    let b_max: Simd[f32, 4] = simd.from(b_max_arr)
-    let ok = simd.le(b_min, q_max) & simd.le(q_min, b_max)
-    simd.bitmask(ok) == 15u64
+/// Collects the keys of the items the ray hits, or only of the closest one.
+fn ray_keys(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32, closest: bool, mut keys: List[u64]) {
+    let o = corner(ray.origin)
+    let d = corner(ray.dir)
+    if !float.le(t_min, t_max) || simd.any(simd.is_nan(o) | simd.is_nan(d)) {
+        return
+    }
+    for item in bvh.loose {
+        if let Some(hit) = query.ray_aabb(ray, item.bounds, t_min, t_max) {
+            list.push(mut keys, hit_key(hit.t_min, item.id))
+        }
+    }
+    if simd.bitmask(simd.is_finite(o) & simd.is_finite(d)) != 15 {
+        scan_ray(bvh, ray, t_min, t_max, mut keys)
+        return
+    }
+    if list.len(bvh.blocks) == 0 {
+        return
+    }
+    let s = slabs(ray)
+    let start: F4 = simd.splat(t_min)
+    let mut until: F4 = simd.splat(t_max)
+    let mut best = 0xffffffffffffffffu64
+    // Blocks past this start behind the closest hit. It and their keys have no -0.0.
+    let mut cut = best
+    // Blocks to visit, nearest last, as keys of their entry distance and index.
+    let mut stack: List[u64] = list.with_capacity(64)
+    list.push(mut stack, 0)
+    while let Some(key) = list.pop(mut stack) {
+        if key > cut {
+            continue
+        }
+        let b = view bvh.blocks[key & 0xffffffff]
+        // The planes the ray meets first and last on each axis.
+        let first_x = if s.left {
+            b.max_x
+        } else {
+            b.min_x
+        }
+        let first_y = if s.down {
+            b.max_y
+        } else {
+            b.min_y
+        }
+        let first_z = if s.back {
+            b.max_z
+        } else {
+            b.min_z
+        }
+        let last_x = if s.left {
+            b.min_x
+        } else {
+            b.max_x
+        }
+        let last_y = if s.down {
+            b.min_y
+        } else {
+            b.max_y
+        }
+        let last_z = if s.back {
+            b.min_z
+        } else {
+            b.max_z
+        }
+        let near_x = simd.div(simd.sub(first_x, s.x), s.dx)
+        let near_y = simd.div(simd.sub(first_y, s.y), s.dy)
+        let near_z = simd.div(simd.sub(first_z, s.z), s.dz)
+        let far_x = simd.div(simd.sub(last_x, s.x), s.dx)
+        let far_y = simd.div(simd.sub(last_y, s.y), s.dy)
+        let far_z = simd.div(simd.sub(last_z, s.z), s.dz)
+        // A NaN plane compares false and leaves the other operand.
+        let mut enter = simd.select(simd.gt(near_x, start), near_x, start)
+        enter = simd.select(simd.gt(near_y, enter), near_y, enter)
+        enter = simd.select(simd.gt(near_z, enter), near_z, enter)
+        let mut leave = simd.select(simd.lt(far_x, until), far_x, until)
+        leave = simd.select(simd.lt(far_y, leave), far_y, leave)
+        leave = simd.select(simd.lt(far_z, leave), far_z, leave)
+        let mut hit = simd.bitmask(simd.le(enter, leave)) & int.widen(b.live)
+        if s.flat {
+            // Past an infinite `t_max`, two planes at the same infinity would count as a hit.
+            let zero: F4 = simd.splat(0.0f32)
+            let x = simd.ne(s.dx, zero) | (simd.le(b.min_x, s.x) & simd.ge(b.max_x, s.x))
+            let y = simd.ne(s.dy, zero) | (simd.le(b.min_y, s.y) & simd.ge(b.max_y, s.y))
+            let z = simd.ne(s.dz, zero) | (simd.le(b.min_z, s.z) & simd.ge(b.max_z, s.z))
+            hit &= simd.bitmask(x & y & z)
+        }
+        if hit == 0 {
+            continue
+        }
+        if b.leaf {
+            // This maximum also puts 0.0 above -0.0.
+            let exact = simd.max(simd.max(simd.max(near_x, near_y), near_z), start)
+            let ts: Inline[
+                f32,
+                4,
+            ] = [
+                simd.extract(exact, 0),
+                simd.extract(exact, 1),
+                simd.extract(exact, 2),
+                simd.extract(exact, 3),
+            ]
+            while hit != 0 {
+                let i: u64 = int.widen(int.trailing_zeros(hit))
+                hit &= hit - 1
+                let t = ts[i]
+                let found = hit_key(t, b.refs[i])
+                if !closest {
+                    list.push(mut keys, found)
+                } else if found < best {
+                    best = found
+                    until = simd.splat(t)
+                    cut = hit_key(t + 0.0f32, 0xffffffff)
+                }
+            }
+        } else {
+            let zero: F4 = simd.splat(0.0f32)
+            let order = simd.add(enter, zero)
+            let ts: Inline[
+                f32,
+                4,
+            ] = [
+                simd.extract(order, 0),
+                simd.extract(order, 1),
+                simd.extract(order, 2),
+                simd.extract(order, 3),
+            ]
+            let base = list.len(stack)
+            while hit != 0 {
+                let i: u64 = int.widen(int.trailing_zeros(hit))
+                hit &= hit - 1
+                let next = hit_key(ts[i], b.refs[i])
+                list.push(mut stack, next)
+                let mut j = list.len(stack) - 1
+                while j > base && stack[j - 1] < next {
+                    stack[j] = stack[j - 1]
+                    j -= 1
+                }
+                stack[j] = next
+            }
+        }
+    }
+    if best != 0xffffffffffffffff {
+        list.push(mut keys, best)
+    }
 }
 
 /// Closest ray hit against all AABBs in `bvh` within `[t_min, t_max]`.
 ///
-/// Uses local `Simd[f32, 4]` node slab tests with near-first traversal.
-/// Ties on equal `t` break by smallest `id`.
+/// Visits the nearest blocks first. Ties on equal `t` break by smallest `id`.
 pub fn query_ray_closest(
     bvh: Bvh,
     ray: math3d.Ray,
     t_min: f32,
     t_max: f32,
 ) -> Option[math3d.RayHit] {
-    if list.len(bvh.nodes) == 0 || !float.le(t_min, t_max) {
+    let mut keys: List[u64] = list.new()
+    ray_keys(bvh, ray, t_min, t_max, true, mut keys)
+    if list.len(keys) == 0 {
         return None
     }
-    let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
-    let dir_arr: Inline[f32, 4] = [ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
-    let v_orig: Simd[f32, 4] = simd.from(orig_arr)
-    let v_dir: Simd[f32, 4] = simd.from(dir_arr)
-    if simd.any(simd.is_nan(v_orig) | simd.is_nan(v_dir)) {
-        return None
+    let mut best = keys[0]
+    for key in keys {
+        best = order.min(best, key)
     }
-    let zero: Simd[f32, 4] = simd.splat(0.0f32)
-    let one: Simd[f32, 4] = simd.splat(1.0f32)
-    let is_zero = simd.eq(v_dir, zero)
-    let safe_dir = simd.select(is_zero, one, v_dir)
-    if let None = node_ray_slab_simd(bvh.nodes[0].bounds, v_orig, is_zero, safe_dir, t_min, t_max) {
-        return None
-    }
-    let mut best_t = t_max
-    let mut best: Option[math3d.RayHit] = None
-    let mut stack: List[u32] = list.with_capacity(64)
-    list.push(mut stack, 0u32)
-    while list.len(stack) > 0 {
-        let node_idx: u64 = match list.pop(mut stack) {
-            Some(v) => int.widen(v),
-            None => break,
-        }
-        let node = bvh.nodes[node_idx]
-        if node.count > 0 {
-            let first: u64 = int.widen(node.left_or_first)
-            let count: u64 = int.widen(node.count)
-            let mut i: u64 = 0
-            while i < count {
-                let item = bvh.items[first + i]
-                if let Some(
-                    hit_t,
-                ) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir, t_min, best_t) {
-                    let take_hit = match best {
-                        None => true,
-                        Some(prev) => {
-                            if float.lt(hit_t, prev.t) {
-                                true
-                            } else if float.eq(hit_t, prev.t) && item.id < prev.id {
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                    }
-                    if take_hit {
-                        best_t = hit_t
-                        best = Some(math3d.RayHit(t: hit_t, id: item.id))
-                    }
-                }
-                i += 1
-            }
-        } else {
-            let left_idx: u64 = int.widen(node.left_or_first)
-            let right_idx = left_idx + 1
-            let hit_l = node_ray_slab_simd(
-                bvh.nodes[left_idx].bounds,
-                v_orig,
-                is_zero,
-                safe_dir,
-                t_min,
-                best_t,
-            )
-            let hit_r = node_ray_slab_simd(
-                bvh.nodes[right_idx].bounds,
-                v_orig,
-                is_zero,
-                safe_dir,
-                t_min,
-                best_t,
-            )
-            match (hit_l, hit_r) {
-                (Some(tl), Some(tr)) => {
-                    if float.le(tl, tr) {
-                        list.push(mut stack, int.narrow(right_idx))
-                        list.push(mut stack, int.narrow(left_idx))
-                    } else {
-                        list.push(mut stack, int.narrow(left_idx))
-                        list.push(mut stack, int.narrow(right_idx))
-                    }
-                },
-                (Some(_), None) => list.push(mut stack, int.narrow(left_idx)),
-                (None, Some(_)) => list.push(mut stack, int.narrow(right_idx)),
-                (None, None) => (),
-            }
-        }
-    }
-    best
+    Some(key_hit(best))
 }
 
 /// Returns all ray hits in `[t_min, t_max]` sorted by `(float.total_order(t), id)`.
 pub fn query_ray_all(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32) -> List[math3d.RayHit] {
-    let mut hits: List[math3d.RayHit] = list.new()
-    if list.len(bvh.nodes) == 0 || !float.le(t_min, t_max) {
-        return hits
+    let mut keys: List[u64] = list.new()
+    ray_keys(bvh, ray, t_min, t_max, false, mut keys)
+    list.sort_ordered(mut keys)
+    let mut hits: List[math3d.RayHit] = list.with_capacity(list.len(keys))
+    for key in keys {
+        list.push(mut hits, key_hit(key))
     }
-    let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
-    let dir_arr: Inline[f32, 4] = [ray.dir.x, ray.dir.y, ray.dir.z, 1.0f32]
-    let v_orig: Simd[f32, 4] = simd.from(orig_arr)
-    let v_dir: Simd[f32, 4] = simd.from(dir_arr)
-    if simd.any(simd.is_nan(v_orig) | simd.is_nan(v_dir)) {
-        return hits
-    }
-    let zero: Simd[f32, 4] = simd.splat(0.0f32)
-    let one: Simd[f32, 4] = simd.splat(1.0f32)
-    let is_zero = simd.eq(v_dir, zero)
-    let safe_dir = simd.select(is_zero, one, v_dir)
-    if let None = node_ray_slab_simd(bvh.nodes[0].bounds, v_orig, is_zero, safe_dir, t_min, t_max) {
-        return hits
-    }
-    let mut stack: List[u32] = list.with_capacity(64)
-    list.push(mut stack, 0u32)
-    while list.len(stack) > 0 {
-        let node_idx: u64 = match list.pop(mut stack) {
-            Some(v) => int.widen(v),
-            None => break,
-        }
-        let node = bvh.nodes[node_idx]
-        if node.count > 0 {
-            let first: u64 = int.widen(node.left_or_first)
-            let count: u64 = int.widen(node.count)
-            let mut i: u64 = 0
-            while i < count {
-                let item = bvh.items[first + i]
-                if let Some(
-                    hit_t,
-                ) = node_ray_slab_simd(item.bounds, v_orig, is_zero, safe_dir, t_min, t_max) {
-                    list.push(mut hits, math3d.RayHit(t: hit_t, id: item.id))
-                }
-                i += 1
-            }
-        } else {
-            let left_idx: u64 = int.widen(node.left_or_first)
-            let right_idx = left_idx + 1
-            if let Some(
-                _,
-            ) = node_ray_slab_simd(
-                bvh.nodes[right_idx].bounds,
-                v_orig,
-                is_zero,
-                safe_dir,
-                t_min,
-                t_max,
-            ) {
-                list.push(mut stack, int.narrow(right_idx))
-            }
-            if let Some(
-                _,
-            ) = node_ray_slab_simd(
-                bvh.nodes[left_idx].bounds,
-                v_orig,
-                is_zero,
-                safe_dir,
-                t_min,
-                t_max,
-            ) {
-                list.push(mut stack, int.narrow(left_idx))
-            }
-        }
-    }
-    std.list.sort(
-        mut hits,
-        fn(a: math3d.RayHit, b: math3d.RayHit) -> Order {
-            match float.total_order(a.t, b.t) {
-                Equal => if a.id < b.id {
-                    Less
-                } else if a.id > b.id {
-                    Greater
-                } else {
-                    Equal
-                },
-                Less => Less,
-                Greater => Greater,
-            }
-        },
-    )
     hits
 }
 
 /// Returns all item IDs whose AABB overlaps `box`, sorted in ascending `id` order.
-///
-/// Uses local `Simd[f32, 4]` node overlap tests.
 pub fn query_aabb(bvh: Bvh, box: math3d.Aabb) -> List[u32] {
     let mut out: List[u32] = list.new()
-    if list.len(bvh.nodes) == 0 {
-        return out
-    }
-    let q_min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, 0.0f32]
-    let q_max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, 0.0f32]
-    let q_min: Simd[f32, 4] = simd.from(q_min_arr)
-    let q_max: Simd[f32, 4] = simd.from(q_max_arr)
+    let q_min = corner(box.min)
+    let q_max = corner(box.max)
     if simd.any(simd.is_nan(q_min) | simd.is_nan(q_max)) {
         return out
     }
-    if !node_box_overlaps_simd(bvh.nodes[0].bounds, q_min, q_max) {
-        return out
-    }
-    let mut stack: List[u32] = list.with_capacity(64)
-    list.push(mut stack, 0u32)
-    while list.len(stack) > 0 {
-        let node_idx: u64 = match list.pop(mut stack) {
-            Some(v) => int.widen(v),
-            None => break,
+    for item in bvh.loose {
+        if query.aabb_overlaps(item.bounds, box) {
+            list.push(mut out, item.id)
         }
-        let node = bvh.nodes[node_idx]
-        if node.count > 0 {
-            let first: u64 = int.widen(node.left_or_first)
-            let count: u64 = int.widen(node.count)
-            let mut i: u64 = 0
-            while i < count {
-                let item = bvh.items[first + i]
-                if node_box_overlaps_simd(item.bounds, q_min, q_max) {
-                    list.push(mut out, item.id)
-                }
-                i += 1
-            }
-        } else {
-            let left_idx: u64 = int.widen(node.left_or_first)
-            let right_idx = left_idx + 1
-            if node_box_overlaps_simd(bvh.nodes[right_idx].bounds, q_min, q_max) {
-                list.push(mut stack, int.narrow(right_idx))
-            }
-            if node_box_overlaps_simd(bvh.nodes[left_idx].bounds, q_min, q_max) {
-                list.push(mut stack, int.narrow(left_idx))
+    }
+    let from_x: F4 = simd.splat(box.min.x)
+    let from_y: F4 = simd.splat(box.min.y)
+    let from_z: F4 = simd.splat(box.min.z)
+    let to_x: F4 = simd.splat(box.max.x)
+    let to_y: F4 = simd.splat(box.max.y)
+    let to_z: F4 = simd.splat(box.max.z)
+    let mut stack: List[u32] = list.with_capacity(64)
+    if list.len(bvh.blocks) > 0 {
+        list.push(mut stack, 0)
+    }
+    while let Some(block) = list.pop(mut stack) {
+        let b = view bvh.blocks[int.widen(block)]
+        let ok = simd.le(b.min_x, to_x)
+            & simd.le(b.min_y, to_y)
+            & simd.le(b.min_z, to_z)
+            & simd.ge(b.max_x, from_x)
+            & simd.ge(b.max_y, from_y)
+            & simd.ge(b.max_z, from_z)
+        let mut hit = simd.bitmask(ok) & int.widen(b.live)
+        while hit != 0 {
+            let i: u64 = int.widen(int.trailing_zeros(hit))
+            hit &= hit - 1
+            if b.leaf {
+                list.push(mut out, b.refs[i])
+            } else {
+                list.push(mut stack, b.refs[i])
             }
         }
     }

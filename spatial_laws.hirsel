@@ -77,6 +77,67 @@ fn hit_lists_equal(a: List[RayHit], b: List[RayHit]) -> bool {
     true
 }
 
+/// A small whole number, now and then a signed zero, an infinity or NaN.
+fn s_odd_f32(mut rng: std.rand.Pcg, odds: u64) -> f32 {
+    let roll = std.rand.below(mut rng, odds)
+    if roll == 0 {
+        return -0.0f32
+    } else if roll == 1 {
+        return INFINITY
+    } else if roll == 2 {
+        return NEG_INFINITY
+    } else if roll == 3 {
+        return INFINITY - INFINITY
+    }
+    float.from_int(std.rand.below(mut rng, 7)) - 3.0f32
+}
+
+fn s_odd_vec3(mut rng: std.rand.Pcg, odds: u64) -> Vec3 {
+    vec3.new(s_odd_f32(mut rng, odds), s_odd_f32(mut rng, odds), s_odd_f32(mut rng, odds))
+}
+
+/// Boxes with inverted, flat, infinite and NaN sides, and rays that start on their planes, run
+/// along them or are infinite themselves.
+fn bvh_matches_oracle_on_odd_input(mut rng: std.rand.Pcg) -> Result[(), String] {
+    for round in 0u64 .. 60 {
+        let odds = 4 + round * 4
+        let mut items: List[BvhItem] = list.new()
+        for i in 0u64 .. 1 + round {
+            let a = s_odd_vec3(mut rng, odds)
+            let b = s_odd_vec3(mut rng, odds)
+            let bounds = if i % 8 == 0 {
+                Aabb(min: a, max: b)
+            } else {
+                Aabb(min: vec3.min(a, b), max: vec3.max(a, b))
+            }
+            list.push(mut items, BvhItem(id: int.narrow(i * 37 % 101), bounds))
+        }
+        let tree = bvh.build(items)
+        for _ in 0u64 .. 40 {
+            let a = s_odd_vec3(mut rng, odds)
+            let b = s_odd_vec3(mut rng, odds)
+            let box = Aabb(min: a, max: b)
+            if !u32_lists_equal(bvh.query_aabb(tree, box), linear_box_oracle(items, box)) {
+                return Error("round \(round): box query disagreed with linear oracle")
+            }
+            let ray = query.ray_new(a, b)
+            let want = linear_ray_all_oracle(items, ray, -1.0f32, INFINITY)
+            if !hit_lists_equal(bvh.query_ray_all(tree, ray, -1.0f32, INFINITY), want) {
+                return Error("round \(round): ray query disagreed with linear oracle")
+            }
+            let first = bvh.query_ray_closest(tree, ray, -1.0f32, INFINITY)
+            let same = match first {
+                Some(h) => list.len(want) > 0 && hit_lists_equal([h], [want[0]]),
+                None => list.len(want) == 0,
+            }
+            if !same {
+                return Error("round \(round): closest hit disagreed with linear oracle")
+            }
+        }
+    }
+    Ok(())
+}
+
 /// bug: SAH BVH drops primitives on split, mis-prunes SIMD node bounds, or returns non-canonical order.
 /// oracle: Linear scan over all items sorted by ascending `id` (box) or `(total_order(t), id)` (ray) on 120 items and 200 queries.
 @test
@@ -144,7 +205,7 @@ pub fn bvh_ray_and_box_queries_match_linear_oracle_in_order() -> Result[(), Stri
     ) {
         return Error("bvh with identical centroids lost items or broke ordering")
     }
-    Ok(())
+    bvh_matches_oracle_on_odd_input(mut rng)
 }
 
 /// bug: Spatial hash grid misses cells on negative coordinates, leaks removed entries, or returns duplicates/unsorted IDs.
