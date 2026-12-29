@@ -545,8 +545,9 @@ fn ray_capsule_wide(
     if right {
         return single
     }
-    if std.float.is_finite(entry) {
-        Some(float.narrow(entry))
+    let t: f32 = float.narrow(entry)
+    if std.float.is_finite(t) {
+        Some(t)
     } else {
         None
     }
