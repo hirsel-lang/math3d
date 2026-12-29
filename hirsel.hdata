@@ -5,7 +5,7 @@ pkg_v1.Workspace(
         version: "1.2.0",
         min_hirsel: "0.5.1",
         description: Some(
-            "Deterministic f32 3D math, transforms, skeleton compatibility, and little-endian GPU buffer packing.",
+            "Deterministic f32 3D math, transforms and little-endian GPU buffer packing.",
         ),
         topics: Some(["math3d", "gamedev", "simd", "geometry"]),
         charge: ChargeV1,
@@ -16,19 +16,11 @@ pkg_v1.Workspace(
             ("vec4.hirsel", "vec4"),
             ("quat.hirsel", "quat"),
             ("mat4.hirsel", "mat4"),
-            ("skeleton.hirsel", "skeleton"),
             ("transform.hirsel", "transform"),
             ("spring.hirsel", "spring"),
             ("pack.hirsel", "pack"),
         ],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
-        tests: Some(Tests(
-            sources: [
-                ("skeleton_laws.hirsel", "math3d"),
-            ],
-            root_limit: Some(268435456),
-            grants: [],
-            runs: [],
-        )),
+        tests: None,
     )),
 )
