@@ -220,6 +220,18 @@ pub fn occlusion_wall_hides_only_what_is_wholly_behind_it() -> Result[(), String
             let v = occlusion.test_rect(buffer, left, 0.0f32, right, 0.0f32, 20.0f32)
             assert(is_hidden(v) == (pass == 0 || (pass == 1 && by_split)))
         }
+        // The corners are behind both halves. Only an interior lane sees the gap.
+        // Vary the overlap of the two four-column reads and the top and bottom lanes.
+        for columns in 5u64 .. 9 {
+            let left = -0.3125f32
+            let right = left + (float.from_int(columns - 1) : f32) * 0.125f32
+            for low in [-0.15625f32, -0.09375f32] {
+                for high in [0.09375f32, 0.15625f32] {
+                    let v = occlusion.test_rect(buffer, left, low, right, high, 20.0f32)
+                    assert(is_hidden(v) == (pass == 0))
+                }
+            }
+        }
         for (name, box, by_whole, by_split) in cases {
             let want = (pass == 0 && by_whole) || (pass == 1 && by_split)
             if is_hidden(occlusion.test_box(buffer, to_clip, box)) != want {

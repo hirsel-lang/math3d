@@ -26,7 +26,8 @@ pub type OcclusionBuffer {
     farthest: List[f32],
     strips: List[Strip],
     rows: List[Row],
-    parts: List[Part],
+    draws: List[u32],
+    minima: List[f32],
     sets: List[Set],
     eights: List[Eight],
     runs: List[Run],
@@ -98,20 +99,13 @@ type Strip: plain {
 
 /// A `Strip` whose lines are known: for each byte of the first tile how far the line there begins
 /// and ends past the lane's left side, the depths of all four tiles, the triangle's depths, how far
-/// the lines reach, and which tiles to draw, `ROW_TILE` and on.
+/// the lines reach.
 type Row: plain {
     from: Inline[u8, 32],
     to: Inline[u8, 32],
     depth: Inline[f32, 32],
     plane: Inline[f32, 8],
-    reach: Inline[u16, 16],
-    place: Inline[u32, 8]
-}
-
-/// What drawing a tile leaves: its farthest depth, in every lane, and its place.
-type Part: plain {
-    low: Inline[f32, 8],
-    place: Inline[u32, 8]
+    reach: Inline[u16, 16]
 }
 
 type F4 = Simd[f32, 4]
@@ -194,17 +188,17 @@ pub fn new(width: u32, height: u32, near_w: f32) -> Result[OcclusionBuffer, Occl
         farthest: list.filled(tiles + 8, FAR),
         strips: list.filled(ROWS + ACROSS + 1, Strip(depth: [0.0f32; 8], place: [0u32; 8])),
         rows: list.filled(
-            ROWS + ACROSS + 1,
+            ROWS + ACROSS,
             Row(
                 from: [0u8; 32],
                 to: [0u8; 32],
                 depth: [0.0f32; 32],
                 plane: [0.0f32; 8],
                 reach: [0u16; 16],
-                place: [0u32; 8],
             ),
         ),
-        parts: list.filled(4 * (ROWS + ACROSS) + 4, Part(low: [0.0f32; 8], place: [0u32; 8])),
+        draws: list.filled(4 * (ROWS + ACROSS) + 4, 0u32),
+        minima: list.filled(32 * (ROWS + ACROSS), 0.0f32),
         sets: list.filled(
             BATCH,
             Set(edges: [0; 12], steps: [0; 12], plane: [0.0f32; 8], place: [0i32; 8]),
@@ -846,13 +840,6 @@ const STRIP_STOP: u64 = 3
 
 const STRIP_FROM: u64 = 4
 
-/// In `Row.place`: the first tile, and the first to draw and the end, from there.
-const ROW_TILE: u64 = 0
-
-const ROW_BEGIN: u64 = 1
-
-const ROW_STOP: u64 = 2
-
 /// These turn rows into columns: the low or high words, pairs or halves of `x` and `y` by turns.
 fn low_words(x: I8, y: I8) -> I8 noalloc {
     simd.shuffle(x, y, [0, 8, 1, 9, 4, 12, 5, 13])
@@ -1462,21 +1449,10 @@ fn low_bytes(v: W16) -> B32 noalloc {
     )
 }
 
-/// `a` if `turn` is not 0, else `b`.
-fn pick(turn: u64, a: u64, b: u64) -> u64 noalloc {
-    if turn != 0 {
-        a
-    } else {
-        b
-    }
-}
-
 /// Lays out the lines of the first `rows` strips found and keeps those that show something.
 /// Returns how many tiles they reach. The third edge bounds the side of the
 /// middle corner from that corner's row on, and the lower edge up to it. Both do in that row.
 fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
-    let tiles_x = b.tiles_x
-    let mut n: u64 = 0
     let mut tiles: u64 = 0
     for s in 0 .. rows {
         let tile: u64 = int.widen(b.strips[s].place[STRIP_TILE])
@@ -1525,7 +1501,7 @@ fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
             simd.shuffle(least2, least2, [1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14]),
         )
         inline.set_lanes(
-            mut b.rows[n].reach,
+            mut b.rows[s].reach,
             0,
             least(
                 least4,
@@ -1547,35 +1523,39 @@ fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
         let low: B32 = simd.cast((inline.lanes(b.marks, 32) : U8))
         let from = simd.shuffle(held, held, [0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11, 0, 1, 2, 3])
         let to = simd.shuffle(held, held, [4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15, 4, 5, 6, 7])
-        inline.set_lanes(mut b.rows[n].from, 0, simd.saturating_sub(low_bytes(from), low))
-        inline.set_lanes(mut b.rows[n].to, 0, simd.saturating_sub(low_bytes(to), low))
+        inline.set_lanes(mut b.rows[s].from, 0, simd.saturating_sub(low_bytes(from), low))
+        inline.set_lanes(mut b.rows[s].to, 0, simd.saturating_sub(low_bytes(to), low))
         // Depths are summed row by row and then tile by tile, whether or not one is drawn.
         let across: F8 = simd.splat(b.sets[t].plane[PLANE_TILE])
         let second = simd.add(z, across)
         let third = simd.add(second, across)
-        inline.set_lanes(mut b.rows[n].depth, 0, z)
-        inline.set_lanes(mut b.rows[n].depth, 8, second)
-        inline.set_lanes(mut b.rows[n].depth, 16, third)
-        inline.set_lanes(mut b.rows[n].depth, 24, simd.add(third, across))
-        inline.set_lanes(mut b.rows[n].plane, 0, (inline.lanes(b.sets[t].plane, 0) : F8))
-        let begin: u64 = int.widen(b.rows[n].reach[0] >> 5u16)
-        let ended: u64 = int.wrapping_sub(65566, int.widen(b.rows[n].reach[4])) >> 5
+        inline.set_lanes(mut b.rows[s].depth, 0, z)
+        inline.set_lanes(mut b.rows[s].depth, 8, second)
+        inline.set_lanes(mut b.rows[s].depth, 16, third)
+        inline.set_lanes(mut b.rows[s].depth, 24, simd.add(third, across))
+        inline.set_lanes(mut b.rows[s].plane, 0, (inline.lanes(b.sets[t].plane, 0) : F8))
+        let begin: u64 = int.widen(b.rows[s].reach[0] >> 5u16)
+        let ended: u64 = int.wrapping_sub(65566, int.widen(b.rows[s].reach[4])) >> 5
         let stop: u64 = int.widen(b.strips[s].place[STRIP_STOP])
         let finish = if ended < stop {
             ended
         } else {
             stop
         }
-        b.rows[n].place[ROW_TILE] = int.truncate(tile)
-        b.rows[n].place[ROW_BEGIN] = int.truncate(begin)
-        b.rows[n].place[ROW_STOP] = int.truncate(finish)
-        // Every row is written and only one that shows something kept.
+        // Each draw holds the tile in the high half (at most 127 × 508 tiles) and the
+        // row and its two-bit column in the low half. Both halves advance together.
+        let first: u32 = int.truncate(
+            (int.wrapping_add(tile, begin) << 16) | int.wrapping_add(s << 2, begin),
+        )
+        // Keep the store as wide as the row arithmetic. At most four entries count.
+        // Another row can overwrite the rest, with four spare slots after the last.
+        let offsets: U8 = simd.from([0u32, 0x10001, 0x20002, 0x30003, 0, 0x10001, 0x20002, 0x30003])
+        list.set_lanes(mut b.draws, tiles, simd.wrapping_add(offsets, simd.splat(first)))
         let shows: u64 = if begin < finish {
             1
         } else {
             0
         }
-        n = int.wrapping_add(n, shows)
         tiles = int.wrapping_add(tiles, int.wrapping_sub(finish, begin) & int.wrapping_neg(shows))
     }
     tiles
@@ -1784,10 +1764,11 @@ fn find_wide_rows(mut b: OcclusionBuffer, t: u64) noalloc {
 
 /// Draws the `n` tiles that the rows laid out reach.
 fn draw(mut b: OcclusionBuffer, n: u64) noalloc {
-    let mut r: u64 = 0
-    let mut column: u64 = int.widen(b.rows[0].place[ROW_BEGIN])
     for i in 0 .. n {
-        let tile: u64 = int.wrapping_add(int.widen(b.rows[r].place[ROW_TILE]), column)
+        let step: u64 = int.widen(b.draws[i])
+        let r = (step >> 2) & 16383
+        let column = step & 3
+        let tile: u64 = step >> 16
         let shift: U8 = simd.splat(int.truncate(int.wrapping_mul(column, 538976288)))
         let none: U8 = inline.lanes(b.marks, 0)
         let z: F8 = inline.lanes(b.rows[r].depth, column << 3)
@@ -1825,21 +1806,12 @@ fn draw(mut b: OcclusionBuffer, n: u64) noalloc {
         let odd = simd.shuffle(two, two, [1, 0, 3, 2, 5, 4, 7, 6])
         let one = simd.select(simd.gt(two, odd), odd, two)
         let other = simd.shuffle(one, one, [4, 5, 6, 7, 0, 1, 2, 3])
-        inline.set_lanes(mut b.parts[i].low, 0, simd.select(simd.gt(one, other), other, one))
-        b.parts[i].place[0] = int.truncate(tile)
-        column = int.wrapping_add(column, 1)
-        let turn: u64 = if column == int.widen(b.rows[r].place[ROW_STOP]) {
-            1
-        } else {
-            0
-        }
-        r = int.wrapping_add(r, turn)
-        let next: u64 = int.widen(b.rows[r].place[ROW_BEGIN])
-        column = pick(turn, next, column)
+        list.set_lanes(mut b.minima, i << 3, simd.select(simd.gt(one, other), other, one))
     }
+    // Scatter in draw order so the final write to each tile wins.
     for i in 0 .. n {
-        let tile: u64 = int.widen(b.parts[i].place[0])
-        b.farthest[tile] = b.parts[i].low[0]
+        let tile: u64 = int.widen(b.draws[i] >> 16u32)
+        b.farthest[tile] = b.minima[i << 3]
     }
 }
 
@@ -1936,6 +1908,27 @@ fn test_lanes(
             return Visible
         }
         return Occluded
+    }
+    if n <= 8 {
+        // The first and last four columns cover the rectangle, even where they overlap.
+        let skip = int.wrapping_mul(int.wrapping_sub(n, 4), 2)
+        loop {
+            let left: F8 = list.lanes(nearest, at)
+            let last: F8 = list.lanes(nearest, int.wrapping_add(at, skip))
+            let closer = simd.gt(left, depth) & simd.gt(last, depth)
+            if row == last_row {
+                within = within & end
+            }
+            if simd.bitmask(closer) & within != within {
+                return Visible
+            }
+            if row == last_row {
+                return Occluded
+            }
+            within = 255
+            row = int.wrapping_add(row, 1)
+            at = int.wrapping_add(at, stride)
+        }
     }
     let farthest = view b.farthest
     let near: F4 = simd.splat(nearness)
