@@ -516,7 +516,6 @@ fn ray_capsule_wide(
     )
     let r = radius / length
     let blur = ROUNDING * reach / length
-    let entry = wide_entry(scaled, r)
     let soonest = wide_entry(scaled, r + blur)
     let latest = if float.gt(r, blur) {
         wide_entry(scaled, r - blur)
@@ -545,7 +544,7 @@ fn ray_capsule_wide(
     if right {
         return single
     }
-    let t: f32 = float.narrow(entry)
+    let t: f32 = float.narrow(wide_entry(scaled, r))
     if std.float.is_finite(t) {
         Some(t)
     } else {
