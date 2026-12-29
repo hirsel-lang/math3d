@@ -1,6 +1,6 @@
 # hirsel.ai/math3d
 
-Deterministic single-precision (`f32`) 3D math, transforms, animation skeletons, and GPU buffer writers for Hirsel.
+Deterministic single-precision (`f32`) 3D math, transforms, skeleton compatibility, and GPU buffer writers for Hirsel.
 
 ## Modules
 
@@ -19,7 +19,7 @@ Spatial queries, grids, BVHs, Hi-Z, and CPU occlusion live in the separate
 
 ## Animation and skinning
 
-The workspace member [hirsel.ai/anim](anim) depends only on math3d. Build an
+The standalone [`hirsel.ai/anim`](https://github.com/hirsel-lang/anim) package depends only on math3d. Build an
 `anim.track` from strictly increasing nanosecond keys for one joint, choosing
 `anim.Step` or `anim.Linear`. Combine tracks in any order with `anim.clip`.
 Tracks hold their first and last values outside their key range. At the exact
@@ -50,6 +50,9 @@ matrices to `skeleton.skin_matrices`. Each output is the model matrix times
 its inverse bind. Pack with `skeleton.write_affine_rows` into 48 bytes per
 joint, three little-endian rows with translation in the last column.
 Sampling, blending, root motion and skinning allocate no memory per frame.
+
+New animation consumers should use `anim.skeleton`. Its value types forward to the
+historical `math3d.skeleton` implementation while the active glTF consumer migrates.
 
 ## Determinism
 

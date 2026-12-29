@@ -1,13 +1,13 @@
 pkg_v1.Workspace(
-    members: ["anim"],
+    members: [],
     root_package: Some(Package(
         name: "hirsel.ai/math3d",
         version: "1.2.0",
         min_hirsel: "0.5.1",
         description: Some(
-            "Deterministic f32 3D math, transforms, animation skeletons, and little-endian GPU buffer packing.",
+            "Deterministic f32 3D math, transforms, skeleton compatibility, and little-endian GPU buffer packing.",
         ),
-        topics: Some(["math3d", "gamedev", "simd", "geometry", "animation"]),
+        topics: Some(["math3d", "gamedev", "simd", "geometry"]),
         charge: ChargeV1,
         sources: [
             ("math3d.hirsel", "math3d"),
