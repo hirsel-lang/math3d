@@ -1,0 +1,46 @@
+fn close(a: f32, b: f32) -> bool noalloc {
+    float.abs(a - b) <= 0.00001f32
+}
+
+@test
+fn vector_algebra_preserves_basic_identities() {
+    let x = math3d.vec3.new(1.0, 2.0, 3.0)
+    let y = math3d.vec3.new(-4.0, 5.0, -6.0)
+    let z = math3d.vec3.cross(x, y)
+    assert(close(math3d.vec3.dot(z, x), 0.0))
+    assert(close(math3d.vec3.dot(z, y), 0.0))
+    let sum = math3d.vec3.add(x, y)
+    assert(close(sum.x, -3.0) && close(sum.y, 7.0) && close(sum.z, -3.0))
+}
+
+@test
+fn quaternion_rotation_and_inverse_preserve_length() {
+    let q = math3d.quat.new(0.0, 0.0, 0.70710677, 0.70710677)
+    let p = math3d.quat.rotate_vec3(q, math3d.vec3.new(1.0, 0.0, 0.0))
+    let back = math3d.quat.rotate_vec3(math3d.quat.conjugate(q), p)
+    assert(close(back.x, 1.0) && close(back.y, 0.0) && close(back.z, 0.0))
+    assert(close(math3d.vec3.length(p), 1.0))
+}
+
+@test
+fn transform_matrix_matches_point_transform() {
+    let t = math3d.Transform(
+        translation: math3d.vec3.new(3.0, -2.0, 5.0),
+        rotation: math3d.quat.identity(),
+        scale: math3d.vec3.new(2.0, 4.0, 1.0),
+    )
+    let p = math3d.vec3.new(1.0, 2.0, 3.0)
+    let direct = math3d.transform.point(t, p)
+    let matrix = math3d.mat4.transform_point(math3d.transform.matrix(t), p)
+    assert(close(direct.x, matrix.x) && close(direct.y, matrix.y) && close(direct.z, matrix.z))
+}
+
+@test
+fn pack_round_trips_little_endian_f32() {
+    let mut b: Bytes = []
+    math3d.pack.put_f32(mut b, 1.5)
+    math3d.pack.put_f32(mut b, -2.25)
+    assert(list.len(b) == 8)
+    assert(close(math3d.pack.read_f32(b, 0), 1.5))
+    assert(close(math3d.pack.read_f32(b, 4), -2.25))
+}

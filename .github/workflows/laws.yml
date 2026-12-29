@@ -1,0 +1,31 @@
+name: Package laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '35 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
+    with:
+      seed: bootstrap-3da3a31e
+      seed-sha256: 38ce7ee2a841f5fd6c06a56ecbab89a44ad86c6f8722be8b5c1e13662b367252
+      paths: .
+      tests: .
+      floors: '{".": 4}'
+      required: |-
+        hirsel.ai/math3d@1/math3d/pack_round_trips_little_endian_f32
+        hirsel.ai/math3d@1/math3d/quaternion_rotation_and_inverse_preserve_length
+        hirsel.ai/math3d@1/math3d/transform_matrix_matches_point_transform
+        hirsel.ai/math3d@1/math3d/vector_algebra_preserves_basic_identities
