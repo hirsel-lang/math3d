@@ -200,22 +200,31 @@ fn split(mut prims: List[Prim], r: Range) -> (Range, Range) {
     let mut most: Inline[f32, 4] = [math3d.INFINITY; 4]
     most[axis] = TWO_23 + float.from_int(bin)
     let most_bins: F4 = simd.from(most)
+    let mut low = Range(at: r.at, count: 0, lo: inf, hi: neg_inf)
+    let mut high = low
     let mut left = r.at
     let mut right = end
     while left < right {
         let p = prims[left]
         if simd.any(simd.gt(bins_of(p.mid, from, scale), most_bins)) {
+            high.lo = lesser(p.lo, high.lo)
+            high.hi = greater(p.hi, high.hi)
             right -= 1
             prims[left] = prims[right]
             prims[right] = p
         } else {
+            low.lo = lesser(p.lo, low.lo)
+            low.hi = greater(p.hi, low.hi)
             left += 1
         }
     }
     if left == r.at || left == end {
         return split_median(mut prims, r, size)
     }
-    (range_of(prims, r.at, left - r.at), range_of(prims, left, end - left))
+    low.count = left - r.at
+    high.at = left
+    high.count = end - left
+    (low, high)
 }
 
 fn block_of(
@@ -309,13 +318,15 @@ pub fn build(items: List[math3d.BvhItem]) -> Bvh {
         sorted = sorted && items[i - 1].id <= items[i].id
     }
     if !sorted {
-        let mut owned = clone(items)
-        std.list.sort(
-            mut owned,
-            fn(a: math3d.BvhItem, b: math3d.BvhItem) -> Order {
-                order.compare(a.id, b.id)
-            },
-        )
+        let mut keys: List[u64] = list.with_capacity(list.len(items))
+        for i in 0u64 .. list.len(items) {
+            list.push(mut keys, (int.widen(items[i].id) : u64) << 32 | i)
+        }
+        list.sort_ordered(mut keys)
+        let mut owned: List[math3d.BvhItem] = list.with_capacity(list.len(items))
+        for key in keys {
+            list.push(mut owned, items[key & 0xffffffff])
+        }
         return build_sorted(owned)
     }
     build_sorted(items)
