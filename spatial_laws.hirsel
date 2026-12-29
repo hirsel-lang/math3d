@@ -254,5 +254,19 @@ pub fn spatial_grid_insert_remove_and_query_match_linear_oracle() -> Result[(), 
             return Error("grid.query_aabb disagreed with linear oracle")
         }
     }
+    // A box with its corners swapped is found neither by a look at every entry nor by cell.
+    let swapped = Aabb(min: vec3.splat(5.0f32), max: vec3.splat(-5.0f32))
+    let around = Aabb(min: vec3.splat(-6.0f32), max: vec3.splat(6.0f32))
+    let mut few = result.unwrap(grid.new(8.0f32))
+    grid.insert(mut few, 1, swapped)
+    for i in 0u32 .. 40 {
+        if !list.is_empty(grid.query_aabb(few, around)) {
+            return Error("grid found a box with swapped corners beside \(i) others")
+        }
+        grid.insert(mut few, 2 + i, Aabb(min: vec3.splat(1000.0f32), max: vec3.splat(1001.0f32)))
+    }
+    if !grid.remove(mut few, 1) || grid.contains(few, 1) {
+        return Error("grid kept a box with swapped corners")
+    }
     Ok(())
 }

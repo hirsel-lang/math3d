@@ -175,9 +175,17 @@ pub fn remove(mut grid: SpatialGrid, id: u32) -> bool {
 }
 
 /// Inserts or updates `id` with axis-aligned `bounds`, which may be infinite.
-/// An `id` stored with a NaN bound counts in `len` and `contains`, but no query returns it.
+/// An `id` stored with a NaN bound, or with a `min` above its `max`, counts in `len` and
+/// `contains`, but no query returns it.
 pub fn insert(mut grid: SpatialGrid, id: u32, bounds: math3d.Aabb) {
     let _ = remove(mut grid, id)
+    let bounds = if query.aabb_contains_point(bounds, bounds.max) {
+        bounds
+    } else {
+        // Overlaps nothing, whichever way a query looks.
+        let none = vec3.splat(0.0f32 / 0.0f32)
+        math3d.Aabb(min: none, max: none)
+    }
     map.insert(mut grid.entries, id, bounds)
     let (lo, hi) = filing_range(bounds, grid.inv_cell_size)
     let mut cx = lo.x
