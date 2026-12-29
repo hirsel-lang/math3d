@@ -534,7 +534,118 @@ pub fn query_aabb(
     Ok(overlaps(tree, box.min, box.max, mut hits, mut stack))
 }
 
-type Probe = Segment(math3d.Ray, f32, f32) | Planes(math3d.Frustum)
+type Slabs {
+    origin: Inline[Lane, 3],
+    dir: Inline[Lane, 3],
+    flat: Inline[bool, 3],
+    start: Lane,
+    end: Lane,
+}
+
+type Side {
+    normal: Inline[Lane, 3],
+    d: Lane,
+    /// Where the corner furthest along the normal starts in a node's box, for each axis.
+    corner: Inline[u64, 3],
+}
+
+type Probe = Segment(Slabs) | Planes(Inline[Side, 6])
+
+fn slabs(ray: math3d.Ray, start: f32, end: f32) -> Slabs noalloc {
+    let o = ray.origin
+    let d = ray.dir
+    let from: Lane = simd.from([o.x, o.y, o.z, 0.0f32])
+    let along: Lane = simd.from([d.x, d.y, d.z, 0.0f32])
+    // A NaN anywhere misses every box.
+    let none = !(start <= end) || simd.any(simd.is_nan(from) | simd.is_nan(along))
+    Slabs(
+        origin: [simd.splat(o.x), simd.splat(o.y), simd.splat(o.z)],
+        dir: [simd.splat(d.x), simd.splat(d.y), simd.splat(d.z)],
+        flat: [float.eq(d.x, 0.0f32), float.eq(d.y, 0.0f32), float.eq(d.z, 0.0f32)],
+        start: simd.splat(
+            if none {
+                INFINITY
+            } else {
+                start
+            },
+        ),
+        end: simd.splat(
+            if none {
+                -INFINITY
+            } else {
+                end
+            },
+        ),
+    )
+}
+
+fn side(p: math3d.Plane) -> Side noalloc {
+    let n = p.normal
+    Side(
+        normal: [simd.splat(n.x), simd.splat(n.y), simd.splat(n.z)],
+        d: simd.splat(p.d),
+        corner: [
+            if n.x >= 0.0f32 {
+                12
+            } else {
+                0
+            },
+            if n.y >= 0.0f32 {
+                16
+            } else {
+                4
+            },
+            if n.z >= 0.0f32 {
+                20
+            } else {
+                8
+            },
+        ],
+    )
+}
+
+/// `query.ray_aabb` for the four boxes of a node: which it hits, and where it enters them.
+fn hit_slabs(s: Slabs, box: Inline[f32, 24]) -> (u64, Lane) noalloc {
+    let mut enter = s.start
+    let mut exit = s.end
+    for axis in 0u64 .. 3 {
+        let lo: Lane = inline.lanes(box, 4 * axis)
+        let hi: Lane = inline.lanes(box, 4 * axis + 12)
+        let o = s.origin[axis]
+        if s.flat[axis] {
+            let inside = simd.ge(o, lo) & simd.le(o, hi)
+            enter = simd.select(inside, enter, simd.splat(INFINITY))
+            exit = simd.select(inside, exit, simd.splat(-INFINITY))
+        } else {
+            let t0 = simd.div(simd.sub(lo, o), s.dir[axis])
+            let t1 = simd.div(simd.sub(hi, o), s.dir[axis])
+            enter = simd.max(enter, simd.min(t0, t1))
+            exit = simd.min(exit, simd.max(t0, t1))
+        }
+    }
+    (simd.bitmask(simd.le(enter, exit)), enter)
+}
+
+/// `query.frustum_intersects_aabb` for the four boxes of a node.
+fn hit_sides(sides: Inline[Side, 6], box: Inline[f32, 24]) -> u64 noalloc {
+    let mut mask = 15u64
+    for i in 0u64 .. 6 {
+        if mask == 0 {
+            break
+        }
+        let p = sides[i]
+        let x: Lane = inline.lanes(box, p.corner[0])
+        let y: Lane = inline.lanes(box, p.corner[1])
+        let z: Lane = inline.lanes(box, p.corner[2])
+        let far = simd.mul_add(
+            p.normal[0],
+            x,
+            simd.mul_add(p.normal[1], y, simd.mul_add(p.normal[2], z, p.d)),
+        )
+        mask &= simd.bitmask(simd.ge(far, simd.splat(0.0f32)))
+    }
+    mask
+}
 
 fn cast[T: plain](
     tree: Tree,
@@ -558,31 +669,29 @@ fn cast[T: plain](
         let level = entry >> 32u64
         let k = entry & 0xffff_ffffu64
         let b = view tree.nodes[tree.first[level] + k].box
-        for lane in 0u64 .. 4 {
-            if b[lane] > b[lane + 12] {
-                continue
-            }
-            let box = math3d.Aabb(
-                min: vec3.new(b[lane], b[lane + 4], b[lane + 8]),
-                max: vec3.new(b[lane + 12], b[lane + 16], b[lane + 20]),
-            )
-            let t = match probe {
-                Segment(ray, start, end) => {
-                    let Some(interval) = query.ray_aabb(ray, box, start, end) else {
-                        continue
-                    }
-                    interval.t_min
-                },
-                Planes(f) => {
-                    if !query.frustum_intersects_aabb(f, box) {
-                        continue
-                    }
-                    0.0f32
-                },
-            }
+        // An empty lane has its corners swapped.
+        let used = simd
+            .bitmask(simd.le((inline.lanes(b, 0u64) : Lane), (inline.lanes(b, 12u64) : Lane)))
+        let (hit_lanes, enter) = match probe {
+            Segment(s) => hit_slabs(s, b),
+            Planes(sides) => (hit_sides(sides, b), simd.splat(0.0f32)),
+        }
+        let ts: Inline[
+            f32,
+            4,
+        ] = [
+            simd.extract(enter, 0),
+            simd.extract(enter, 1),
+            simd.extract(enter, 2),
+            simd.extract(enter, 3),
+        ]
+        let mut mask = used & hit_lanes
+        while mask != 0 {
+            let lane: u64 = int.widen(int.trailing_zeros(mask))
+            mask &= mask - 1
             let child = 4 * k + lane
             if level == 0 {
-                hits[found] = hit(tree.slots[child], t)
+                hits[found] = hit(tree.slots[child], ts[lane])
                 found += 1
             } else {
                 stack[depth] = ((level - 1) << 32u64) | child
@@ -601,7 +710,14 @@ pub fn query_frustum(
 ) -> Result[u64, Error] noalloc {
     cast(
         tree,
-        Planes(frustum),
+        Planes([
+            side(frustum.left),
+            side(frustum.right),
+            side(frustum.bottom),
+            side(frustum.top),
+            side(frustum.near),
+            side(frustum.far),
+        ]),
         mut hits,
         mut stack,
         fn(id: u32, t: f32) -> u32 noalloc {
@@ -620,13 +736,74 @@ pub fn query_ray(
 ) -> Result[u64, Error] noalloc {
     cast(
         tree,
-        Segment(ray, t_min, t_max),
+        Segment(slabs(ray, t_min, t_max)),
         mut hits,
         mut stack,
         fn(id: u32, t: f32) -> math3d.RayHit noalloc {
             math3d.RayHit(t, id)
         },
     )
+}
+
+/// Emits the overlaps between the leaves below two nodes of a level, or within one node.
+fn node_pairs(
+    tree: Tree,
+    level: u64,
+    k: u64,
+    other: u64,
+    mut pairs: List[u64],
+    mut count: u64,
+) -> Result[(), Error] noalloc {
+    let box = view tree.nodes[tree.first[level] + k].box
+    let others = view tree.nodes[tree.first[level] + other].box
+    let min_x: Lane = inline.lanes(others, 0u64)
+    let min_y: Lane = inline.lanes(others, 4u64)
+    let min_z: Lane = inline.lanes(others, 8u64)
+    let max_x: Lane = inline.lanes(others, 12u64)
+    let max_y: Lane = inline.lanes(others, 16u64)
+    let max_z: Lane = inline.lanes(others, 20u64)
+    let used = simd.le(min_x, max_x)
+    for lane in 0u64 .. 4 {
+        if box[lane] > box[lane + 12] {
+            continue
+        }
+        let mut mask = simd.bitmask(
+            used
+                & simd.le(min_x, simd.splat(box[lane + 12]))
+                & simd.ge(max_x, simd.splat(box[lane]))
+                & simd.le(min_y, simd.splat(box[lane + 16]))
+                & simd.ge(max_y, simd.splat(box[lane + 4]))
+                & simd.le(min_z, simd.splat(box[lane + 20]))
+                & simd.ge(max_z, simd.splat(box[lane + 8])),
+        )
+        if k == other {
+            // Each pair of lanes once. Only a node can hold pairs with itself.
+            mask &= if level == 0 {
+                14u64 << lane
+            } else {
+                15u64 << lane
+            }
+        }
+        while mask != 0 {
+            let a = 4 * k + lane
+            let b = 4 * other + int.widen(int.trailing_zeros(mask))
+            mask &= mask - 1
+            if level > 0 {
+                node_pairs(tree, level - 1, a, b, mut pairs, mut count)?
+                continue
+            }
+            if count == list.len(pairs) {
+                return Error(ShortOutput)
+            }
+            let i = tree.slots[a]
+            let j = tree.slots[b]
+            pairs[
+                count
+            ] = ((int.widen(order.min(i, j)) : u64) << 32u64) | int.widen(order.max(i, j))
+            count += 1
+        }
+    }
+    Ok(())
 }
 
 /// Emit each unordered overlap once, smaller ID in the high word. On ShortOutput discard the prefix.
@@ -640,20 +817,8 @@ pub fn query_pairs(
         return Error(ShortOutput)
     }
     let mut count = 0u64
-    for slot in 0u64 .. tree.count {
-        let i = tree.slots[slot]
-        let box = tree.entries[i].bounds
-        let n = overlaps(tree, box.min, box.max, mut hits, mut stack)
-        for k in 0u64 .. n {
-            let j = hits[k]
-            if j > i {
-                if count == list.len(pairs) {
-                    return Error(ShortOutput)
-                }
-                pairs[count] = ((int.widen(i) : u64) << 32u64) | int.widen(j)
-                count += 1
-            }
-        }
+    if tree.count > 0 {
+        node_pairs(tree, int.widen(tree.top), 0, 0, mut pairs, mut count)?
     }
     Ok(count)
 }

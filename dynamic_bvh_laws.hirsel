@@ -95,7 +95,9 @@ pub fn dynamic_tree_edits_match_linear_queries_and_pairs() {
         let h = option.unwrap(dynamic_bvh.handle(tree, items[i].id))
         result.unwrap(dynamic_bvh.update(mut tree, h, window_box))
         items[i].bounds = window_box
-        check_dynamic(tree, items, s_rand_aabb(mut rng, 4.0, 2.0), ray)
+        let from = s_rand_aabb(mut rng, 4.0, 2.0)
+        let slanted = query.ray_new(from.min, vec3.sub(window_box.max, from.max))
+        check_dynamic(tree, items, from, slanted)
     }
     while let Some(item) = list.pop(mut items) {
         let h = option.unwrap(dynamic_bvh.handle(tree, item.id))
