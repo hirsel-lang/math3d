@@ -110,6 +110,25 @@ pub fn ray_aabb_matches_scalar_oracle_and_edge_cases() -> Result[(), String] {
     ) {
         return Error("NaN ray must not hit AABB")
     }
+    // An empty box misses, whether the ray crosses its corners or moves along one axis.
+    for x in 1u64 .. 8 {
+        let side = fn(bit: u64) -> f32 {
+            if x & bit != 0 {
+                5.0f32
+            } else {
+                -5.0f32
+            }
+        }
+        let min = vec3.new(side(1), side(2), side(4))
+        let empty = math3d.Aabb(min: min, max: vec3.new(-side(1), -side(2), -side(4)))
+        for dir in [vec3.one(), vec3.unit_x(), vec3.unit_y(), vec3.unit_z()] {
+            if let Some(
+                _,
+            ) = query.ray_aabb(query.ray_new(vec3.zero(), dir), empty, 0.0f32, 100.0f32) {
+                return Error("a ray hit an empty box")
+            }
+        }
+    }
     Ok(())
 }
 

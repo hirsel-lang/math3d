@@ -21,13 +21,12 @@ pub type BvhBlock: codec {
 ///
 /// Queries test the four boxes of a block together. All queries return results in a
 /// fixed deterministic order (ascending `id` for box queries, `(t, id)` for ray queries).
-/// `loose` holds the items with a minimum above its maximum, which every query tests one by
-/// one. An item with a NaN bound counts in `len`, but no query returns it.
+/// An item whose box is empty (a minimum above its maximum) or has a NaN bound counts in `len`,
+/// but no query returns it.
 pub type Bvh: codec {
     count: u64,
     bounds: Option[math3d.Aabb],
-    blocks: List[BvhBlock],
-    loose: List[math3d.BvhItem]
+    blocks: List[BvhBlock]
 }
 
 const LANES: u64 = 4
@@ -337,15 +336,10 @@ fn build_sorted(items: List[math3d.BvhItem]) -> Bvh {
     let far: F4 = simd.splat(FAR)
     let near: F4 = simd.splat(-FAR)
     let mut prims: List[Prim] = list.with_capacity(list.len(items))
-    let mut loose: List[math3d.BvhItem] = list.new()
     for item in items {
         let lo = corner(item.bounds.min)
         let hi = corner(item.bounds.max)
-        if simd.any(simd.is_nan(lo) | simd.is_nan(hi)) {
-            continue
-        }
-        if simd.any(simd.gt(lo, hi)) {
-            list.push(mut loose, item)
+        if simd.bitmask(simd.le(lo, hi)) != 15 {
             continue
         }
         let mid = simd.add(simd.mul(lo, half), simd.mul(hi, half))
@@ -371,7 +365,7 @@ fn build_sorted(items: List[math3d.BvhItem]) -> Bvh {
         ))
         blocks = grow(mut prims, root)
     }
-    Bvh(count: list.len(items), bounds, blocks: take blocks, loose: take loose)
+    Bvh(count: list.len(items), bounds, blocks: take blocks)
 }
 
 pub fn len(bvh: Bvh) -> u64 noalloc {
@@ -475,11 +469,6 @@ fn ray_keys(bvh: Bvh, ray: math3d.Ray, t_min: f32, t_max: f32, closest: bool, mu
     let d = corner(ray.dir)
     if !float.le(t_min, t_max) || simd.any(simd.is_nan(o) | simd.is_nan(d)) {
         return
-    }
-    for item in bvh.loose {
-        if let Some(hit) = query.ray_aabb(ray, item.bounds, t_min, t_max) {
-            list.push(mut keys, hit_key(hit.t_min, item.id))
-        }
     }
     if simd.bitmask(simd.is_finite(o) & simd.is_finite(d)) != 15 {
         scan_ray(bvh, ray, t_min, t_max, mut keys)
@@ -653,13 +642,9 @@ pub fn query_aabb(bvh: Bvh, box: math3d.Aabb) -> List[u32] {
     let mut out: List[u32] = list.new()
     let q_min = corner(box.min)
     let q_max = corner(box.max)
-    if simd.any(simd.is_nan(q_min) | simd.is_nan(q_max)) {
+    // An empty box, or one with a NaN bound.
+    if simd.bitmask(simd.le(q_min, q_max)) != 15 {
         return out
-    }
-    for item in bvh.loose {
-        if query.aabb_overlaps(item.bounds, box) {
-            list.push(mut out, item.id)
-        }
     }
     let from_x: F4 = simd.splat(box.min.x)
     let from_y: F4 = simd.splat(box.min.y)

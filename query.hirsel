@@ -75,7 +75,7 @@ pub fn aabb_contains_point(b: math3d.Aabb, p: math3d.Vec3) -> bool noalloc {
 }
 
 /// Closed AABB overlap test evaluated in `Simd[f32, 4]`.
-/// Returns `false` if any coordinate is NaN.
+/// Returns `false` if any coordinate is NaN. A box with a `min` above its `max` is empty.
 pub fn aabb_overlaps(a: math3d.Aabb, b: math3d.Aabb) -> bool noalloc {
     let a_min_arr: Inline[f32, 4] = [a.min.x, a.min.y, a.min.z, 0.0f32]
     let a_max_arr: Inline[f32, 4] = [a.max.x, a.max.y, a.max.z, 0.0f32]
@@ -85,7 +85,10 @@ pub fn aabb_overlaps(a: math3d.Aabb, b: math3d.Aabb) -> bool noalloc {
     let a_max: Simd[f32, 4] = simd.from(a_max_arr)
     let b_min: Simd[f32, 4] = simd.from(b_min_arr)
     let b_max: Simd[f32, 4] = simd.from(b_max_arr)
-    let ok = simd.le(a_min, b_max) & simd.le(b_min, a_max)
+    let ok = simd.le(a_min, b_max)
+        & simd.le(b_min, a_max)
+        & simd.le(a_min, a_max)
+        & simd.le(b_min, b_max)
     simd.bitmask(ok) == 15u64
 }
 
@@ -120,16 +123,14 @@ pub fn capsule_new(a: math3d.Vec3, b: math3d.Vec3, radius: f32) -> math3d.Capsul
 /// Ray-AABB slab intersection using local `Simd[f32, 4]` packets.
 ///
 /// Handles zero ray direction components (`+0.0` and `-0.0`) branchlessly via
-/// lane masks without division by zero, and rejects any NaN input.
+/// lane masks without division by zero, and rejects any NaN input. A box with a `min` above its
+/// `max` is empty, and no ray hits it.
 pub fn ray_aabb(
     ray: math3d.Ray,
     box: math3d.Aabb,
     t_min: f32,
     t_max: f32,
 ) -> Option[math3d.RayAabbHit] noalloc {
-    if !float.le(t_min, t_max) {
-        return None
-    }
     let min_arr: Inline[f32, 4] = [box.min.x, box.min.y, box.min.z, t_min]
     let max_arr: Inline[f32, 4] = [box.max.x, box.max.y, box.max.z, t_max]
     let orig_arr: Inline[f32, 4] = [ray.origin.x, ray.origin.y, ray.origin.z, 0.0f32]
@@ -138,8 +139,9 @@ pub fn ray_aabb(
     let v_max: Simd[f32, 4] = simd.from(max_arr)
     let v_orig: Simd[f32, 4] = simd.from(orig_arr)
     let v_dir: Simd[f32, 4] = simd.from(dir_arr)
-    let any_nan = simd.is_nan(v_min) | simd.is_nan(v_max) | simd.is_nan(v_orig) | simd.is_nan(v_dir)
-    if simd.any(any_nan) {
+    // A NaN is neither in order nor equal to itself.
+    let sound = simd.le(v_min, v_max) & simd.eq(v_orig, v_orig) & simd.eq(v_dir, v_dir)
+    if simd.bitmask(sound) != 15 {
         return None
     }
     let zero: Simd[f32, 4] = simd.splat(0.0f32)
