@@ -53,7 +53,7 @@ fn check_dynamic(tree: dynamic_bvh.Tree, items: List[BvhItem], box: Aabb, ray: R
         }
         assert(matches == 1)
     }
-    let total = result.unwrap(dynamic_bvh.query_pairs(tree, mut pairs, mut hits, mut stack))
+    let total = result.unwrap(dynamic_bvh.query_pairs(tree, mut pairs))
     let mut got = clone(list.slice(pairs, 0, total))
     list.sort_ordered(mut got)
     let mut expected: List[u64] = list.new()
@@ -133,7 +133,7 @@ pub fn dynamic_tree_rejects_stale_handles_and_partial_writes() {
     let _ = result.unwrap(dynamic_bvh.insert(mut tree, 0u32, a))
     assert(result.is_err(dynamic_bvh.query_aabb(tree, a, mut short, mut stack)))
     assert(short[0] == 77u32)
-    assert(result.is_err(dynamic_bvh.query_pairs(tree, mut pairs, mut hits, mut stack)))
+    assert(result.is_err(dynamic_bvh.query_pairs(tree, mut pairs)))
     let all = Aabb(
         min: vec3.new(-INFINITY, -INFINITY, -INFINITY),
         max: vec3.new(INFINITY, INFINITY, INFINITY),

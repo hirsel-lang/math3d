@@ -807,15 +807,7 @@ fn node_pairs(
 }
 
 /// Emit each unordered overlap once, smaller ID in the high word. On ShortOutput discard the prefix.
-pub fn query_pairs(
-    tree: Tree,
-    mut pairs: List[u64],
-    mut hits: List[u32],
-    mut stack: Stack,
-) -> Result[u64, Error] noalloc {
-    if list.len(hits) < tree.count {
-        return Error(ShortOutput)
-    }
+pub fn query_pairs(tree: Tree, mut pairs: List[u64]) -> Result[u64, Error] noalloc {
     let mut count = 0u64
     if tree.count > 0 {
         node_pairs(tree, int.widen(tree.top), 0, 0, mut pairs, mut count)?

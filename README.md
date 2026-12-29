@@ -27,7 +27,7 @@ upserts indexed boxes and refits once. A rejected batch changes nothing.
 
 Pass a reusable `dynamic_bvh.Stack` and a list filled to at least the live count
 to `query_aabb`, `query_frustum` or `query_ray`. Read the returned prefix in
-deterministic tree order. `query_pairs` also takes a pair buffer. It writes each
+deterministic tree order. `query_pairs` takes only a pair buffer. It writes each
 overlap once as `(smaller_id << 32) | larger_id`. Discard the prefix on
 `ShortOutput`. All edits and queries after construction are `noalloc`.
 
