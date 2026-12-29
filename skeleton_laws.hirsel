@@ -65,6 +65,15 @@ pub fn skeleton_ranges_match_ozz_expected_models() -> Result[(), String] {
         let (t, r, k) = locals[j]
         skeleton.set_joint(mut pose, j, t, r, k) ?=> |e| skeleton_error(e)
     }
+    for j in 0u64 .. 8 {
+        let (t, r, k) = locals[j]
+        let got = skeleton.joint(pose, j) ?=> |e| skeleton_error(e)
+        if !vec3.bits_eq(got.translation, t)
+            || !quat.bits_eq(got.rotation, r)
+            || !vec3.bits_eq(got.scale, k) {
+            return Error("local transform changed at joint \(j)")
+        }
+    }
     let want: Inline[
         Inline[f32, 16],
         8,

@@ -10,11 +10,24 @@ pub opaque type Skeleton {
     parents: List[u32],
 }
 
+type PoseBlock {
+    tx: Inline[f32, 4],
+    ty: Inline[f32, 4],
+    tz: Inline[f32, 4],
+    qx: Inline[f32, 4],
+    qy: Inline[f32, 4],
+    qz: Inline[f32, 4],
+    qw: Inline[f32, 4],
+    sx: Inline[f32, 4],
+    sy: Inline[f32, 4],
+    sz: Inline[f32, 4],
+}
+
 /// Local joint transforms, stored four joints to a block as x, y, z of the translation,
 /// x, y, z, w of the rotation and x, y, z of the scale.
 pub opaque type Pose {
     joints: u64,
-    values: List[f32],
+    blocks: List[PoseBlock],
 }
 
 /// The joints `from .. to`.
@@ -68,20 +81,21 @@ pub fn subtree(skeleton: Skeleton, joint: u64) -> Result[Joints, Error] noalloc 
 pub fn pose(skeleton: Skeleton) -> Pose {
     let joints = list.len(skeleton.parents)
     let blocks = (joints + 3) / 4
-    let mut values: List[f32] = list.with_capacity(blocks * 40)
-    for _ in 0u64 .. blocks {
-        for i in 0u64 .. 40 {
-            list.push(
-                mut values,
-                if i < 24 {
-                    0.0f32
-                } else {
-                    1.0f32
-                },
-            )
-        }
-    }
-    Pose(joints: joints, values: take values)
+    let zero = [0.0f32; 4]
+    let one = [1.0f32; 4]
+    let identity = PoseBlock(
+        tx: zero,
+        ty: zero,
+        tz: zero,
+        qx: zero,
+        qy: zero,
+        qz: zero,
+        qw: one,
+        sx: one,
+        sy: one,
+        sz: one,
+    )
+    Pose(joints: joints, blocks: list.filled(blocks, identity))
 }
 
 /// Sets one joint's transform relative to its parent. `rotation` must be a unit quaternion.
@@ -95,17 +109,18 @@ pub fn set_joint(
     if joint >= pose.joints {
         return Error(InvalidRange)
     }
-    let i = joint / 4 * 40 + joint % 4
-    pose.values[i] = translation.x
-    pose.values[i + 4] = translation.y
-    pose.values[i + 8] = translation.z
-    pose.values[i + 12] = rotation.x
-    pose.values[i + 16] = rotation.y
-    pose.values[i + 20] = rotation.z
-    pose.values[i + 24] = rotation.w
-    pose.values[i + 28] = scale.x
-    pose.values[i + 32] = scale.y
-    pose.values[i + 36] = scale.z
+    let block = joint / 4
+    let i = joint % 4
+    pose.blocks[block].tx[i] = translation.x
+    pose.blocks[block].ty[i] = translation.y
+    pose.blocks[block].tz[i] = translation.z
+    pose.blocks[block].qx[i] = rotation.x
+    pose.blocks[block].qy[i] = rotation.y
+    pose.blocks[block].qz[i] = rotation.z
+    pose.blocks[block].qw[i] = rotation.w
+    pose.blocks[block].sx[i] = scale.x
+    pose.blocks[block].sy[i] = scale.y
+    pose.blocks[block].sz[i] = scale.z
     Ok(())
 }
 
@@ -140,64 +155,52 @@ pub fn local_to_model(
     }
     let one: Lane = simd.splat(1.0f32)
     let zero: Lane = simd.splat(0.0f32)
-    let mut local: Inline[f32, 48] = [0.0f32; 48]
+    let mut local: Inline[f32, 36] = [0.0f32; 36]
+    let mut previous = base
+    let mut previous_index = n
     let mut j = joints.from
     while j < joints.to {
         let block = j - j % 4
-        let pack = list.slice(pose.values, block * 10, block * 10 + 40)
-        let tx: Lane = list.lanes(pack, 0)
-        let ty: Lane = list.lanes(pack, 4)
-        let tz: Lane = list.lanes(pack, 8)
-        let qx: Lane = list.lanes(pack, 12)
-        let qy: Lane = list.lanes(pack, 16)
-        let qz: Lane = list.lanes(pack, 20)
-        let qw: Lane = list.lanes(pack, 24)
-        let sx: Lane = list.lanes(pack, 28)
-        let sy: Lane = list.lanes(pack, 32)
-        let sz: Lane = list.lanes(pack, 36)
+        let pack = view pose.blocks[j / 4]
+        let qx: Lane = simd.from(pack.qx)
+        let qy: Lane = simd.from(pack.qy)
+        let qz: Lane = simd.from(pack.qz)
+        let qw: Lane = simd.from(pack.qw)
+        let sx: Lane = simd.from(pack.sx)
+        let sy: Lane = simd.from(pack.sy)
+        let sz: Lane = simd.from(pack.sz)
         let qxx = simd.mul(qx, qx)
-        let qxy = simd.mul(qx, qy)
-        let qxz = simd.mul(qx, qz)
-        let qxw = simd.mul(qx, qw)
         let qyy = simd.mul(qy, qy)
-        let qyz = simd.mul(qy, qz)
-        let qyw = simd.mul(qy, qw)
         let qzz = simd.mul(qz, qz)
-        let qzw = simd.mul(qz, qw)
-        let sx2 = simd.add(sx, sx)
-        let sy2 = simd.add(sy, sy)
-        let sz2 = simd.add(sz, sz)
         let yyzz = simd.add(qyy, qzz)
         let xxzz = simd.add(qxx, qzz)
         let xxyy = simd.add(qxx, qyy)
-        let xx = simd.mul(sx, simd.sub(one, simd.add(yyzz, yyzz)))
-        let xy = simd.mul(sx2, simd.add(qxy, qzw))
-        let xz = simd.mul(sx2, simd.sub(qxz, qyw))
-        let yx = simd.mul(sy2, simd.sub(qxy, qzw))
-        let yy = simd.mul(sy, simd.sub(one, simd.add(xxzz, xxzz)))
-        let yz = simd.mul(sy2, simd.add(qyz, qxw))
-        let zx = simd.mul(sz2, simd.add(qxz, qyw))
-        let zy = simd.mul(sz2, simd.sub(qyz, qxw))
-        let zz = simd.mul(sz, simd.sub(one, simd.add(xxyy, xxyy)))
-        // Twelve vectors and the parent's four columns don't fit in the registers together.
-        inline.set_lanes(mut local, 0, xx)
-        inline.set_lanes(mut local, 4, xy)
-        inline.set_lanes(mut local, 8, xz)
-        inline.set_lanes(mut local, 12, yx)
-        inline.set_lanes(mut local, 16, yy)
-        inline.set_lanes(mut local, 20, yz)
-        inline.set_lanes(mut local, 24, zx)
-        inline.set_lanes(mut local, 28, zy)
-        inline.set_lanes(mut local, 32, zz)
-        inline.set_lanes(mut local, 36, tx)
-        inline.set_lanes(mut local, 40, ty)
-        inline.set_lanes(mut local, 44, tz)
+        inline.set_lanes(mut local, 0, simd.mul(sx, simd.sub(one, simd.add(yyzz, yyzz))))
+        inline.set_lanes(mut local, 16, simd.mul(sy, simd.sub(one, simd.add(xxzz, xxzz))))
+        inline.set_lanes(mut local, 32, simd.mul(sz, simd.sub(one, simd.add(xxyy, xxyy))))
+        let sx2 = simd.add(sx, sx)
+        let sy2 = simd.add(sy, sy)
+        let sz2 = simd.add(sz, sz)
+        let qxy = simd.mul(qx, qy)
+        let qzw = simd.mul(qz, qw)
+        inline.set_lanes(mut local, 4, simd.mul(sx2, simd.add(qxy, qzw)))
+        inline.set_lanes(mut local, 12, simd.mul(sy2, simd.sub(qxy, qzw)))
+        let qxz = simd.mul(qx, qz)
+        let qyw = simd.mul(qy, qw)
+        inline.set_lanes(mut local, 8, simd.mul(sx2, simd.sub(qxz, qyw)))
+        inline.set_lanes(mut local, 24, simd.mul(sz2, simd.add(qxz, qyw)))
+        let qyz = simd.mul(qy, qz)
+        let qxw = simd.mul(qx, qw)
+        inline.set_lanes(mut local, 20, simd.mul(sy2, simd.add(qyz, qxw)))
+        inline.set_lanes(mut local, 28, simd.mul(sz2, simd.sub(qyz, qxw)))
         let end = order.min(block + 4, joints.to)
         while j < end {
             let k = j & 3
             let p = skeleton.parents[j]
             let a = if p == NO_PARENT {
                 view base
+            } else if int.widen(p) == previous_index {
+                view previous
             } else {
                 view output[at + int.widen(p)]
             }
@@ -225,12 +228,14 @@ pub fn local_to_model(
             )
             let t = simd.add(
                 simd.add(
-                    simd.mul(a.x, simd.splat(local[k + 36])),
-                    simd.mul(a.y, simd.splat(local[k + 40])),
+                    simd.mul(a.x, simd.splat(pack.tx[k])),
+                    simd.mul(a.y, simd.splat(pack.ty[k])),
                 ),
-                simd.add(simd.mul(a.z, simd.splat(local[k + 44])), a.w),
+                simd.add(simd.mul(a.z, simd.splat(pack.tz[k])), a.w),
             )
-            output[at + j] = math3d.Mat4(x: x, y: y, z: z, w: t)
+            previous_index = j
+            previous = math3d.Mat4(x: x, y: y, z: z, w: t)
+            output[at + j] = previous
             j += 1
         }
     }
@@ -277,16 +282,12 @@ pub fn joint(pose: Pose, index: u64) -> Result[math3d.Transform, Error] noalloc 
     if index >= pose.joints {
         return Error(InvalidRange)
     }
-    let i = index / 4 * 40 + index % 4
+    let pack = view pose.blocks[index / 4]
+    let i = index % 4
     Ok(math3d.Transform(
-        translation: vec3.new(pose.values[i], pose.values[i + 4], pose.values[i + 8]),
-        rotation: quat.new(
-            pose.values[i + 12],
-            pose.values[i + 16],
-            pose.values[i + 20],
-            pose.values[i + 24],
-        ),
-        scale: vec3.new(pose.values[i + 28], pose.values[i + 32], pose.values[i + 36]),
+        translation: vec3.new(pack.tx[i], pack.ty[i], pack.tz[i]),
+        rotation: quat.new(pack.qx[i], pack.qy[i], pack.qz[i], pack.qw[i]),
+        scale: vec3.new(pack.sx[i], pack.sy[i], pack.sz[i]),
     ))
 }
 
