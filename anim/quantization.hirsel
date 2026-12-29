@@ -59,13 +59,17 @@ fn value_at(values: Values, index: u64) -> math3d.Transform noalloc {
     }
 }
 
+fn expand(box: math3d.Aabb, point: math3d.Vec3) -> math3d.Aabb {
+    math3d.Aabb(min: math3d.vec3.min(box.min, point), max: math3d.vec3.max(box.max, point))
+}
+
 fn pack(values: List[math3d.Transform]) -> Packed {
     let first = values[0]
     let mut translation = math3d.Aabb(min: first.translation, max: first.translation)
     let mut scale = math3d.Aabb(min: first.scale, max: first.scale)
     for v in values {
-        translation = math3d.query.aabb_expand_point(translation, v.translation)
-        scale = math3d.query.aabb_expand_point(scale, v.scale)
+        translation = expand(translation, v.translation)
+        scale = expand(scale, v.scale)
     }
     let mut frames: List[Frame] = list.with_capacity(list.len(values))
     let mut previous = first.rotation
