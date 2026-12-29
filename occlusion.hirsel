@@ -509,9 +509,10 @@ pub fn render_triangles(
     indices: List[u32],
 ) {
     let count = list.len(vertices)
-    if list.len(b.outcodes) < count + 8 {
-        list.fill(mut b.projected, 4 * (count + 8), 0.0f32)
-        list.fill(mut b.outcodes, count + 8, 0u32)
+    let room = list.len(b.outcodes)
+    if room < count + 8 {
+        list.fill(mut b.projected, 4 * (count + 8 - room), 0.0f32)
+        list.fill(mut b.outcodes, count + 8 - room, 0u32)
     }
     let f = frame(b)
     let mut i: u64 = 0
