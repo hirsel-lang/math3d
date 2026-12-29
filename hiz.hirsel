@@ -88,7 +88,8 @@ pub fn test_hiz_rect(
         || !std.float.is_finite(ymax) {
         return Visible
     }
-    let Some(c) = lane_rect(h.screen, xmin, ymin, xmax, ymax) else {
+    let sides = lane_rect(h.screen, xmin, ymin, xmax, ymax)
+    let Ok(c) = (simd.to_int(sides) : Result[Inline[i32, 4], FloatError]) else {
         return Visible
     }
     let mut left: u64 = int.widen((int.truncate(c[0]) : u32))

@@ -207,6 +207,19 @@ pub fn occlusion_wall_hides_only_what_is_wholly_behind_it() -> Result[(), String
         }
         occlusion.clear(mut buffer)
         occlusion.render_triangles(mut buffer, to_clip, vertices, indices)
+        for (
+            left,
+            right,
+            by_split,
+        ) in [
+            (-0.3125f32, -0.3125f32, true),
+            (-0.3125f32, -0.1875f32, true),
+            (-0.1875f32, -0.0625f32, false),
+            (-0.1875f32, 0.1875f32, false),
+        ] {
+            let v = occlusion.test_rect(buffer, left, 0.0f32, right, 0.0f32, 20.0f32)
+            assert(is_hidden(v) == (pass == 0 || (pass == 1 && by_split)))
+        }
         for (name, box, by_whole, by_split) in cases {
             let want = (pass == 0 && by_whole) || (pass == 1 && by_split)
             if is_hidden(occlusion.test_box(buffer, to_clip, box)) != want {
