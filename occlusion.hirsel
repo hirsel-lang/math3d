@@ -883,6 +883,14 @@ fn to_place(v: F8) -> I8 noalloc {
     simd.wrapping_sub((simd.cast(simd.to_bits(v)) : I8), offset)
 }
 
+fn lower_of(x: I8, y: I8) -> I8 noalloc {
+    y ^ (simd.lt(x, y) & (x ^ y))
+}
+
+fn upper_of(x: I8, y: I8) -> I8 noalloc {
+    y ^ (simd.lt(y, x) & (x ^ y))
+}
+
 /// `y` where `turn` is set, else `x`.
 fn swapped(turn: I8, x: I8, y: I8) -> I8 noalloc {
     x ^ (turn & (x ^ y))
@@ -950,15 +958,15 @@ fn place(mut b: OcclusionBuffer, groups: u64) noalloc {
         let x2 = swapped(again, u2, u0)
         let y2 = swapped(again, v2, v0)
 
-        let left = simd.max(simd.min(simd.min(x0, x1), x2) >> 13i32, zero)
+        let left = upper_of(lower_of(lower_of(x0, x1), x2) >> 13i32, zero)
         let one: I8 = simd.splat(1i32)
-        let right = simd.min(
-            simd.wrapping_add(simd.max(simd.max(x0, x1), x2) >> 13i32, one),
+        let right = lower_of(
+            simd.wrapping_add(upper_of(upper_of(x0, x1), x2) >> 13i32, one),
             simd.splat(tiles_x),
         )
         let width = simd.wrapping_sub(right, left)
         let left_x = left << 13i32
-        let bottom = simd.max(y0 >> 11i32, zero)
+        let bottom = upper_of(y0 >> 11i32, zero)
         let bottom_y = bottom << 11i32
         let from_x = simd.wrapping_sub(x0, left_x)
         let from_y = simd.wrapping_sub(y0, bottom_y)
@@ -1012,15 +1020,15 @@ fn find_places(mut b: OcclusionBuffer, groups: u64) noalloc {
         let width: I8 = inline.lanes(b.eights[g].width, 0)
         let bottom: I8 = inline.lanes(b.eights[g].tile_y, 0)
         let falls: I8 = inline.lanes(b.eights[g].falls, 0)
-        let top = simd.min(
+        let top = lower_of(
             simd.wrapping_add((inline.lanes(b.eights[g].top, 0) : I8), one),
             simd.splat(tiles_y),
         )
         let rows = simd.wrapping_sub(top, bottom) & simd.lt(zero, width)
         let below = simd.wrapping_mul(bottom, simd.splat(tiles_x))
         let tile = simd.wrapping_add(below, left)
-        let join = simd.min(
-            simd.wrapping_sub(simd.max((inline.lanes(b.eights[g].middle, 0) : I8), zero), bottom),
+        let join = lower_of(
+            simd.wrapping_sub(upper_of((inline.lanes(b.eights[g].middle, 0) : I8), zero), bottom),
             simd.wrapping_sub(rows, one),
         )
         let never: I8 = simd.splat(PAST_ROWS)
@@ -1400,6 +1408,16 @@ fn pixels_of(low: L4, high: L4, other_low: L4, other_high: L4) -> W16 noalloc {
     )
 }
 
+/// `a` or `b`, whichever is greater.
+fn greater(a: W16, b: W16) -> W16 noalloc {
+    simd.wrapping_add(a, simd.saturating_sub(b, a))
+}
+
+/// `a` or `b`, whichever is less.
+fn least(a: W16, b: W16) -> W16 noalloc {
+    simd.wrapping_sub(a, simd.saturating_sub(a, b))
+}
+
 /// The low bytes of each half's words, twice, for halves whose words were laid in turned order.
 fn low_bytes(v: W16) -> B32 noalloc {
     let x: B32 = simd.cast(v)
@@ -1489,7 +1507,7 @@ fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
         let join = simd.shuffle(placed, placed, [4, 4, 5, 5, 4, 4, 5, 5])
         let without: W16 = simd.cast((simd.cast(simd.lt(join, at_row)) : U8))
         let before: W16 = simd.cast((simd.cast(simd.lt(at_row, join)) : U8))
-        let turned = simd.max(
+        let turned = greater(
             simd.saturating_sub(lower, without),
             simd.saturating_sub(upper, before),
         )
@@ -1497,18 +1515,18 @@ fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
         let lines = simd.saturating_sub(turned ^ ends, past)
         // The least of each side's lines: where the row begins and, turned over, where it ends.
         let least1 = lines ^ ends
-        let least2 = simd.min(
+        let least2 = least(
             least1,
             simd.shuffle(least1, least1, [2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]),
         )
-        let least4 = simd.min(
+        let least4 = least(
             least2,
             simd.shuffle(least2, least2, [1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14]),
         )
         inline.set_lanes(
             mut b.rows[n].reach,
             0,
-            simd.min(
+            least(
                 least4,
                 simd.shuffle(
                     least4,
@@ -1524,7 +1542,7 @@ fn lay_rows(mut b: OcclusionBuffer, rows: u64) -> u64 noalloc {
             [0, 1, 2, 3, 0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11],
         )
         let above_bytes: W16 = simd.cast((inline.lanes(b.marks, 24) : U8))
-        let held = simd.saturating_add(simd.max(lines, begins), above_bytes)
+        let held = simd.saturating_add(greater(lines, begins), above_bytes)
         let low: B32 = simd.cast((inline.lanes(b.marks, 32) : U8))
         let from = simd.shuffle(held, held, [0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11, 0, 1, 2, 3])
         let to = simd.shuffle(held, held, [4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15, 4, 5, 6, 7])
